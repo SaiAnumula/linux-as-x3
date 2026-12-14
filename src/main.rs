@@ -637,7 +637,8 @@ impl App {
 
     /// Sends the saved state again, for when another tool changed the mouse.
     fn resend(&self) {
-        if let Some(id) = self.m.borrow_mut().dpi_timer.take() {
+        let timer = self.m.borrow_mut().dpi_timer.take();
+        if let Some(id) = timer {
             id.remove();
             self.save_config();
         }
