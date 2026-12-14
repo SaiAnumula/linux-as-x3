@@ -1,0 +1,37 @@
+# Feature map
+
+The app has one window and an optional tray icon. Its app id is `io.github.SaiAnumula.x3`, which is also the launcher file's name. Only one instance runs, and launching it again shows the existing window.
+
+## Window
+
+The 960×680 window shrinks to 720×560. The 3D preview fills the window; the mouse sits centered in the space left of the right-hand column. Drag the model to rotate it; a flick keeps it turning briefly. It holds that angle until you hover a section, switch pages or change DPI. The preview draws only while something changes (a drag, a hover glide, a color or stage pulse), so an idle window uses no CPU. The background waves drift only while the model moves. If OpenGL 3.3 or GLES 3 is unavailable, a centered message replaces the model and the controls still work.
+
+| View | Control or selector | Behaviour |
+|---|---|---|
+| Top left | `.brand`, `.status` | `Attack Shark X3` followed by the latest write result or the connection state (`Saved to mouse`, `Sending…`, `Connected`, `Not connected`). |
+| Top left | `.battery`, `.meta` | Battery gauge and percentage, then the link (`2.4 GHz`, `USB`, `Asleep`, `Offline`). The gauge is green above 50%, amber from 21% to 50%, and red at 20% or below the notification threshold. Hover for the age of the reading. The cable supplies no battery readings. |
+| Column header | Gear button (`emblem-system-symbolic`) | Switches the column between the mouse controls and App settings. |
+| Mouse | `.stages` rows (`.stage.s0`…`.stage.s7`, `.selected`) | Click a row to make it the starting stage; the preview's sensor light takes that stage's color. Type a DPI and press Enter or leave the field; values snap to multiples of 50 between 50 and 26,000. × removes a stage. **Add stage** appends one (up to eight) and focuses it. Edits go to the mouse 350 ms after the last change. |
+| Mouse | `.dot` on each stage | Opens a palette of twelve colors and a `#rrggbb` field. Colors stay in the app; the X3 has no light to show them. |
+| Mouse | 3D preview | Hover the stages to see the underside. The physical stage button updates the preview without changing the saved starting stage. |
+| Mouse | Polling rate, Debounce, Lift-off distance, Angle snapping, Ripple control, Motion sync | Polling rate offers 125, 250, 500 and 1000 Hz. Hover Debounce to see the wheel and buttons. The other rows show the sensor and skates. |
+| Mouse | Sleep and Deep sleep | Hover either timer or the battery line to see the USB-C port. |
+| Mouse | `.bar` | Appears for unsaved sensor, polling or timer changes. Apply sends them. Discard restores the last applied values. Neither action reverts DPI edits. |
+| App settings | `.swatch`, Move model on hover, Tray icon, Low battery notification, Notify below | Changes save immediately. The accent colors the controls and waves. Turning off **Move model on hover** keeps the camera still when the pointer crosses sections. |
+
+## Tray (`src/tray.rs`)
+
+The icon is `x3-mouse`, or the red `x3-mouse-low` when the battery is below the threshold. The tooltip reads `X3 · 70%`, `X3 · asleep`, `X3 · on cable` or `X3 · not connected`.
+
+Left-clicking the icon opens the window. The right-click menu has a disabled `Battery: …` line, **Open settings** and **Quit**. While the tray is on, closing the window hides it.
+
+## Files
+
+- Settings live in `~/.config/x3/config.toml`. `[polling] hz` is 125, 250, 500 or 1000 (default 1000); any other value falls back to 1000. In `[app]`, `accent` accepts `purple` (default), `cyan`, `coral`, `emerald`, `amber` or `ice`. Older files use purple. `hover_pan` (default `true`) and `stage_colors` (eight `0xRRGGBB` integers) are optional; older files get the defaults, and a leftover `dpi_step` is ignored.
+- The last battery reading and the exact bytes of any write the mouse has not confirmed live in `~/.local/state/x3/state.toml`. The app replays those bytes on its next start.
+
+## Verification
+
+- `cargo test` covers the report bytes (including bytes the mouse accepted), descriptor parsing, the acknowledgement and queue logic, and the status text.
+- `cargo run --example hw_check -- 10` checks the real mouse end to end. Add `--no-write` to only listen.
+- `X3_DEBUG=1 x3` logs every frame sent and received.

@@ -1,0 +1,21 @@
+[package]
+name = "x3"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+license = "MIT"
+description = "Battery, DPI, polling rate and click settings for the Attack Shark X3 mouse"
+repository = "https://github.com/SaiAnumula/linux-as-x3"
+readme = "README.md"
+keywords = ["mouse", "attack-shark", "gtk4", "hidraw", "linux"]
+categories = ["hardware-support"]
+
+[dependencies]
+adw = { version = "0.9", package = "libadwaita", features = ["v1_6"] }
+async-channel = "2"
+gl = "0.14"
+gtk = { version = "0.11", package = "gtk4" }
+ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+toml = "1"

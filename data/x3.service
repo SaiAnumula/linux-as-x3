@@ -1,0 +1,15 @@
+[Unit]
+Description=X3 mouse tray and settings
+PartOf=graphical-session.target
+Requisite=graphical-session.target
+# Start after a tray host where one is managed by systemd, so x3 doesn't open its
+# window because no tray was there yet. Ordering on a missing unit is a no-op.
+After=graphical-session.target waybar.service plasma-plasmashell.service
+
+[Service]
+ExecStart=%h/.cargo/bin/x3 --background
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=graphical-session.target

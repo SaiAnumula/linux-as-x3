@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=X3 Mouse
+Comment=Battery, DPI, polling rate and click settings for the Attack Shark X3
+Exec=x3
+Icon=x3-mouse
+Terminal=false
+Categories=Settings;HardwareSettings;
+Keywords=mouse;dpi;battery;attack shark;
+StartupNotify=true

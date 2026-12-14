@@ -1,0 +1,926 @@
+mod tray;
+mod ui;
+
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::rc::{Rc, Weak};
+use std::sync::mpsc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use adw::prelude::*;
+use gtk::{gio, glib};
+
+use x3::config::{self, Config, State};
+use x3::device::Link;
+use x3::protocol::{
+    self, DEBOUNCE_MS_MIN, DPI_MAX, DPI_SLOTS, POLLING_RATES, Polling, Power, REPORT_DPI,
+    REPORT_POLLING, REPORT_POWER, Sensor,
+};
+use x3::status::{self, AWAKE_TIMEOUT_SECS, LowBatteryAlert, Presence};
+use x3::worker::{self, Update, Write};
+
+use ui::Ui;
+
+const APP_ID: &str = "io.github.SaiAnumula.x3";
+const DPI_SEND_DELAY: Duration = Duration::from_millis(350);
+const STATE_SAVE_INTERVAL: Duration = Duration::from_secs(60);
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Where install.sh puts the tray icons.
+fn icon_dir() -> String {
+    std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share")
+        })
+        .join("icons/hicolor/scalable/apps")
+        .to_string_lossy()
+        .into_owned()
+}
+
+struct Model {
+    config: Config,
+    state: State,
+    link: Option<Link>,
+    awake: bool,
+    last_seen: Option<Instant>,
+    unavailable: Option<String>,
+    /// Outcome of the latest write, shown under the window title.
+    note: Option<String>,
+    /// A tray host is showing the icon, so hiding the window is safe.
+    tray_visible: bool,
+    tray_snapshot: Option<tray::Snapshot>,
+    /// Sequence number of the newest write per report id.
+    latest_write: BTreeMap<u8, u64>,
+    next_seq: u64,
+    alert: LowBatteryAlert,
+    /// The newest write was refused; a later confirmation must not hide that.
+    rejected: bool,
+    /// The config file was unreadable and could not be moved aside, so saving
+    /// would destroy it.
+    config_locked: bool,
+    dpi_timer: Option<glib::SourceId>,
+    state_saved_at: Instant,
+}
+
+struct App {
+    app: adw::Application,
+    ui: Ui,
+    m: RefCell<Model>,
+    /// Set while widgets are filled in from the model, so their handlers stay quiet.
+    loading: Cell<bool>,
+    commands: mpsc::Sender<Write>,
+    tray: mpsc::Sender<tray::Command>,
+}
+
+/// Wraps a handler so it holds only a weak reference to the app.
+fn weak<W: 'static>(app: &Rc<App>, f: impl Fn(&Rc<App>, &W) + 'static) -> impl Fn(&W) + 'static {
+    let w: Weak<App> = Rc::downgrade(app);
+    move |widget| {
+        if let Some(a) = w.upgrade().filter(|a| !a.loading.get()) {
+            f(&a, widget);
+        }
+    }
+}
+
+impl App {
+    fn new(app: &adw::Application) -> Rc<Self> {
+        let mut load_error = None;
+        let mut config_locked = false;
+        let path = config::config_path();
+        let mut config: Config = config::load(&path).unwrap_or_else(|e| {
+            // Keep the broken file; the next save would otherwise overwrite it.
+            let kept = path.with_extension(format!("toml.bad-{}", unix_now()));
+            load_error = Some(match std::fs::rename(&path, &kept) {
+                Ok(()) => format!(
+                    "Settings were unreadable ({e}). Using defaults; the old file is at {}",
+                    kept.display()
+                ),
+                Err(r) => {
+                    config_locked = true;
+                    format!(
+                        "Settings were unreadable ({e}) and could not be moved aside ({r}). \
+                         Changes will not be saved until {} is fixed or removed.",
+                        path.display()
+                    )
+                }
+            });
+            Config::default()
+        });
+        for c in &mut config.app.stage_colors {
+            *c &= 0xff_ffff;
+        }
+        if config.dpi.stages.is_empty() || config.dpi.stages.len() > DPI_SLOTS {
+            config.dpi = Default::default();
+        }
+        config.dpi.active = config.dpi.active.min(config.dpi.stages.len() - 1);
+        if !POLLING_RATES.contains(&config.polling.hz) {
+            config.polling = Polling::default();
+        }
+        let mut state: State = config::load(&config::state_path()).unwrap_or_default();
+        // Anything else was not written by this app and must not reach the mouse.
+        for (id, slot) in [
+            (REPORT_DPI, &mut state.pending_dpi),
+            (REPORT_POWER, &mut state.pending_power),
+            (REPORT_POLLING, &mut state.pending_polling),
+        ] {
+            if slot
+                .as_ref()
+                .is_some_and(|r| r.first() != Some(&id) || !protocol::is_well_formed(r))
+            {
+                *slot = None;
+            }
+        }
+        let alert = LowBatteryAlert::new(state.low_alert_fired);
+
+        let (commands, command_rx) = mpsc::channel();
+        let (update_tx, update_rx) = async_channel::unbounded();
+        std::thread::Builder::new()
+            .name("x3-device".into())
+            .spawn(move || worker::run(command_rx, update_tx))
+            .expect("spawn device thread");
+        let (tray_actions, tray_rx) = async_channel::unbounded();
+        let tray = tray::start(icon_dir(), tray_actions);
+
+        let this = Rc::new(Self {
+            app: app.clone(),
+            ui: ui::build(app),
+            m: RefCell::new(Model {
+                config,
+                state,
+                link: None,
+                awake: false,
+                last_seen: None,
+                unavailable: None,
+                note: None,
+                tray_visible: false,
+                tray_snapshot: None,
+                latest_write: BTreeMap::new(),
+                next_seq: 0,
+                alert,
+                rejected: false,
+                config_locked,
+                dpi_timer: None,
+                state_saved_at: Instant::now(),
+            }),
+            loading: Cell::new(false),
+            commands,
+            tray,
+        });
+        this.connect();
+        this.load_widgets();
+        this.rebuild_dpi();
+        this.refresh();
+        if let Some(e) = load_error {
+            this.toast(&e);
+        }
+
+        // Writes the mouse never confirmed in an earlier run go out again, exactly as sent.
+        let pending: Vec<Vec<u8>> = {
+            let s = &this.m.borrow().state;
+            [&s.pending_dpi, &s.pending_power, &s.pending_polling]
+                .into_iter()
+                .flatten()
+                .cloned()
+                .collect()
+        };
+        for report in pending {
+            this.send_report(report);
+        }
+        if this.m.borrow().config.app.tray {
+            this.start_tray();
+        }
+
+        glib::spawn_future_local(glib::clone!(
+            #[weak]
+            this,
+            async move {
+                while let Ok(u) = update_rx.recv().await {
+                    this.on_update(u);
+                }
+            }
+        ));
+        glib::spawn_future_local(glib::clone!(
+            #[weak]
+            this,
+            async move {
+                while let Ok(a) = tray_rx.recv().await {
+                    this.on_tray(a);
+                }
+            }
+        ));
+        app.connect_shutdown(glib::clone!(
+            #[weak]
+            this,
+            move |_| this.flush_dpi_edit()
+        ));
+        let w = Rc::downgrade(&this);
+        glib::timeout_add_seconds_local(5, move || match w.upgrade() {
+            Some(a) => {
+                a.tick();
+                glib::ControlFlow::Continue
+            }
+            None => glib::ControlFlow::Break,
+        });
+        this
+    }
+
+    fn connect(self: &Rc<Self>) {
+        let ui = &self.ui;
+        ui.window.connect_close_request(glib::clone!(
+            #[weak(rename_to = a)]
+            self,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |w| {
+                if a.tray_hides_window() {
+                    w.set_visible(false);
+                    glib::Propagation::Stop
+                } else {
+                    glib::Propagation::Proceed
+                }
+            }
+        ));
+        ui.apply.connect_clicked(weak(self, |a, _| a.apply()));
+        ui.discard
+            .connect_clicked(weak(self, |a, _| a.load_widgets()));
+        for &(accent, ref b) in &ui.swatches {
+            b.connect_toggled(weak(self, move |a, t: &gtk::ToggleButton| {
+                if t.is_active() {
+                    a.m.borrow_mut().config.app.accent = accent;
+                    a.repaint();
+                    a.save_config();
+                }
+            }));
+        }
+        let w = Rc::downgrade(self);
+        ui.stage_list.connect_row_activated(move |_, row| {
+            if let Some(a) = w.upgrade().filter(|a| !a.loading.get()) {
+                a.select_stage(row.index() as usize);
+            }
+        });
+        for (i, stage) in ui.stages.iter().enumerate() {
+            stage
+                .entry
+                .connect_activate(weak(self, move |a, e: &gtk::Entry| {
+                    a.set_stage(i, &e.text())
+                }));
+            let typed = gtk::EventControllerFocus::new();
+            typed.connect_leave(weak(self, move |a, f: &gtk::EventControllerFocus| {
+                if let Some(e) = f.widget().and_downcast::<gtk::Entry>() {
+                    a.set_stage(i, &e.text());
+                }
+            }));
+            stage.entry.add_controller(typed);
+            stage
+                .remove
+                .connect_clicked(weak(self, move |a, _| a.remove_stage(i)));
+        }
+        ui.add.connect_clicked(weak(self, |a, _| a.add_stage()));
+        for &(color, ref b) in &ui.palette {
+            b.connect_clicked(weak(self, move |a, _| a.set_stage_color(color)));
+        }
+        ui.hex.connect_activate(weak(self, |a, e: &gtk::Entry| {
+            match ui::parse_hex(&e.text()) {
+                Some(color) => a.set_stage_color(color),
+                None => e.add_css_class("error"),
+            }
+        }));
+
+        for c in [&ui.lift_off, &ui.polling] {
+            c.connect_selected_notify(weak(self, |a, _| a.draft_changed()));
+        }
+        ui.debounce
+            .connect_value_notify(weak(self, |a, r: &adw::SpinRow| {
+                // The mouse stores debounce in 2 ms units.
+                let even = (r.value().round() as u8 & !1).max(DEBOUNCE_MS_MIN);
+                if f64::from(even) != r.value() {
+                    r.set_value(even.into());
+                } else {
+                    a.draft_changed();
+                }
+            }));
+        for s in [&ui.angle_snap, &ui.ripple, &ui.motion_sync] {
+            s.connect_active_notify(weak(self, |a, _| a.draft_changed()));
+        }
+        for s in [&ui.sleep, &ui.deep_sleep] {
+            s.connect_value_notify(weak(self, |a, _| a.draft_changed()));
+        }
+
+        ui.hover_pan
+            .connect_active_notify(weak(self, |a, s: &adw::SwitchRow| {
+                a.m.borrow_mut().config.app.hover_pan = s.is_active();
+                a.ui.set_hover_pan(s.is_active());
+                a.save_config();
+            }));
+        ui.tray
+            .connect_active_notify(weak(self, |a, s: &adw::SwitchRow| {
+                a.m.borrow_mut().config.app.tray = s.is_active();
+                a.save_config();
+                if s.is_active() {
+                    a.start_tray();
+                } else {
+                    a.stop_tray();
+                }
+            }));
+        ui.notify
+            .connect_active_notify(weak(self, |a, s: &adw::SwitchRow| {
+                a.m.borrow_mut().config.app.low_battery_notify = s.is_active();
+                a.save_config();
+                a.ui.threshold.set_sensitive(s.is_active());
+            }));
+        ui.threshold
+            .connect_value_notify(weak(self, |a, r: &adw::SpinRow| {
+                a.m.borrow_mut().config.app.low_battery_percent = r.value() as u8;
+                a.save_config();
+                a.refresh();
+            }));
+    }
+
+    fn load_widgets(&self) {
+        let c = self.m.borrow().config.clone();
+        let ui = &self.ui;
+        self.loading.set(true);
+        for (accent, b) in &ui.swatches {
+            b.set_active(*accent == c.app.accent);
+        }
+        self.repaint();
+        ui.hover_pan.set_active(c.app.hover_pan);
+        ui.set_hover_pan(c.app.hover_pan);
+        ui.lift_off.set_selected(c.sensor.lift_off_2mm.into());
+        let polling = POLLING_RATES.iter().position(|&hz| hz == c.polling.hz);
+        ui.polling
+            .set_selected(polling.unwrap_or(POLLING_RATES.len() - 1) as u32);
+        ui.debounce.set_value(c.power.debounce_ms.into());
+        ui.angle_snap.set_active(c.sensor.angle_snap);
+        ui.ripple.set_active(c.sensor.ripple_control);
+        ui.motion_sync.set_active(c.sensor.motion_sync);
+        ui.sleep.set_value(c.power.sleep_minutes.into());
+        ui.deep_sleep.set_value(c.power.deep_sleep_minutes.into());
+        ui.tray.set_active(c.app.tray);
+        ui.notify.set_active(c.app.low_battery_notify);
+        ui.threshold.set_value(c.app.low_battery_percent.into());
+        ui.threshold.set_sensitive(c.app.low_battery_notify);
+        ui.dirty.set_reveal_child(false);
+        self.loading.set(false);
+    }
+
+    // ----------------------------------------------------------------- DPI stages
+
+    fn rebuild_dpi(&self) {
+        let c = &self.m.borrow().config;
+        let dpi = &c.dpi;
+        let ui = &self.ui;
+        self.loading.set(true);
+        for (i, stage) in ui.stages.iter().enumerate() {
+            stage.row.set_visible(i < dpi.stages.len());
+            stage.remove.set_visible(dpi.stages.len() > 1);
+            if let Some(value) = dpi.stages.get(i) {
+                let text = value.to_string();
+                if stage.entry.text() != text {
+                    stage.entry.set_text(&text);
+                }
+            }
+            if i == dpi.active {
+                stage.row.add_css_class("selected");
+            } else {
+                stage.row.remove_css_class("selected");
+            }
+        }
+        ui.add.set_visible(dpi.stages.len() < DPI_SLOTS);
+        ui.light(c.app.stage_colors[dpi.active], false);
+        self.loading.set(false);
+    }
+
+    fn select_stage(self: &Rc<Self>, i: usize) {
+        let mut m = self.m.borrow_mut();
+        let dpi = &mut m.config.dpi;
+        if i < dpi.stages.len() && dpi.active != i {
+            dpi.active = i;
+            drop(m);
+            self.schedule_dpi();
+        }
+    }
+
+    /// Commits typed DPI for stage `i`; anything unreadable restores the stored value.
+    fn set_stage(self: &Rc<Self>, i: usize, text: &str) {
+        let mut m = self.m.borrow_mut();
+        let dpi = &mut m.config.dpi;
+        match (ui::parse_dpi(text), dpi.stages.get_mut(i)) {
+            (Some(value), Some(stage)) if *stage != value => {
+                *stage = value;
+                drop(m);
+                self.schedule_dpi();
+            }
+            _ => {
+                drop(m);
+                self.rebuild_dpi();
+            }
+        }
+    }
+
+    fn set_stage_color(&self, color: u32) {
+        let i = self.ui.picking.get();
+        self.ui.picker.popdown();
+        let active = {
+            let c = &mut self.m.borrow_mut().config;
+            c.app.stage_colors[i] = color;
+            c.dpi.active
+        };
+        self.repaint();
+        self.save_config();
+        if i == active {
+            self.ui.light(color, true);
+        }
+    }
+
+    fn repaint(&self) {
+        let app = &self.m.borrow().config.app;
+        self.ui.paint(app.accent, &app.stage_colors);
+    }
+
+    fn add_stage(self: &Rc<Self>) {
+        let added = {
+            let c = &mut self.m.borrow_mut().config;
+            if c.dpi.stages.len() >= DPI_SLOTS {
+                return;
+            }
+            let last = c.dpi.stages.last().copied().unwrap_or(800);
+            c.dpi.stages.push(last.saturating_add(400).min(DPI_MAX));
+            c.dpi.stages.len() - 1
+        };
+        self.schedule_dpi();
+        self.ui.stages[added].entry.grab_focus();
+    }
+
+    fn remove_stage(self: &Rc<Self>, i: usize) {
+        {
+            let c = &mut self.m.borrow_mut().config;
+            let dpi = &mut c.dpi;
+            if dpi.stages.len() <= 1 || i >= dpi.stages.len() {
+                return;
+            }
+            dpi.stages.remove(i);
+            // The color goes with its stage; the freed one waits at the end for the next add.
+            c.app.stage_colors[i..].rotate_left(1);
+            if dpi.active > i || dpi.active >= dpi.stages.len() {
+                dpi.active = dpi.active.saturating_sub(1);
+            }
+        }
+        self.repaint();
+        self.schedule_dpi();
+    }
+
+    fn schedule_dpi(self: &Rc<Self>) {
+        self.rebuild_dpi();
+        let color = {
+            let c = &self.m.borrow().config;
+            c.app.stage_colors[c.dpi.active]
+        };
+        self.ui.light(color, true);
+        self.ui.stage_note.set_label("Changes save automatically.");
+        let w = Rc::downgrade(self);
+        let id = glib::timeout_add_local_once(DPI_SEND_DELAY, move || {
+            if let Some(a) = w.upgrade() {
+                a.m.borrow_mut().dpi_timer = None;
+                a.save_config();
+                a.send_dpi();
+            }
+        });
+        if let Some(old) = self.m.borrow_mut().dpi_timer.replace(id) {
+            old.remove();
+        }
+    }
+
+    // ------------------------------------------------------------- sending writes
+
+    fn send_dpi(&self) {
+        let report = {
+            let c = &self.m.borrow().config;
+            protocol::dpi_report(&c.dpi, &c.sensor).map(|r| r.to_vec())
+        };
+        match report {
+            Ok(r) => self.send_report(r),
+            Err(e) => self.toast(&format!("Not sent: {e}")),
+        }
+    }
+
+    fn send_power(&self) {
+        let report = protocol::power_report(&self.m.borrow().config.power).map(|r| r.to_vec());
+        match report {
+            Ok(r) => self.send_report(r),
+            Err(e) => self.toast(&format!("Not sent: {e}")),
+        }
+    }
+
+    fn send_polling(&self) {
+        let report = protocol::polling_report(&self.m.borrow().config.polling).map(|r| r.to_vec());
+        match report {
+            Ok(r) => self.send_report(r),
+            Err(e) => self.toast(&format!("Not sent: {e}")),
+        }
+    }
+
+    /// Records `report` as pending (so a restart replays it) and queues it.
+    fn send_report(&self, report: Vec<u8>) {
+        if !protocol::is_well_formed(&report) {
+            self.toast("Not sent: malformed report");
+            return;
+        }
+        let seq = {
+            let mut m = self.m.borrow_mut();
+            m.rejected = false;
+            m.next_seq += 1;
+            let seq = m.next_seq;
+            m.latest_write.insert(report[0], seq);
+            if let Some(slot) = pending_slot(&mut m.state, report[0]) {
+                *slot = Some(report.clone());
+            }
+            seq
+        };
+        self.save_state();
+        let note = if self.commands.send(Write { seq, report }).is_ok() {
+            "Sending…"
+        } else {
+            "Device thread stopped; restart the app"
+        };
+        self.set_note(note);
+    }
+
+    /// Clears the pending copy if `seq` is the newest write of `report`.
+    /// Returns whether it was.
+    fn settle(&self, report: u8, seq: u64) -> bool {
+        let newest = {
+            let mut m = self.m.borrow_mut();
+            let newest = m.latest_write.get(&report) == Some(&seq);
+            if newest && let Some(slot) = pending_slot(&mut m.state, report) {
+                *slot = None;
+            }
+            newest
+        };
+        if newest {
+            self.save_state();
+        }
+        newest
+    }
+
+    /// A DPI edit still waiting for its send delay goes out now.
+    fn flush_dpi_edit(&self) {
+        let timer = self.m.borrow_mut().dpi_timer.take();
+        if let Some(id) = timer {
+            id.remove();
+            self.save_config();
+            self.send_dpi();
+        }
+    }
+
+    fn set_note(&self, note: &str) {
+        self.m.borrow_mut().note = Some(note.into());
+        self.refresh();
+    }
+
+    fn draft(&self) -> (Sensor, Power, Polling) {
+        let ui = &self.ui;
+        let sensor = Sensor {
+            lift_off_2mm: ui.lift_off.selected() == 1,
+            ripple_control: ui.ripple.is_active(),
+            angle_snap: ui.angle_snap.is_active(),
+            motion_sync: ui.motion_sync.is_active(),
+        };
+        let power = Power {
+            debounce_ms: ui.debounce.value() as u8,
+            sleep_minutes: ui.sleep.value() as u8,
+            deep_sleep_minutes: ui.deep_sleep.value() as u8,
+        };
+        let polling = Polling {
+            hz: POLLING_RATES
+                .get(ui.polling.selected() as usize)
+                .copied()
+                .unwrap_or(Polling::default().hz),
+        };
+        (sensor, power, polling)
+    }
+
+    fn draft_changed(&self) {
+        let (sensor, power, polling) = self.draft();
+        let c = &self.m.borrow().config;
+        self.ui
+            .dirty
+            .set_reveal_child(sensor != c.sensor || power != c.power || polling != c.polling);
+    }
+
+    fn apply(self: &Rc<Self>) {
+        let (sensor, power, polling) = self.draft();
+        let (sensor_changed, power_changed, polling_changed) = {
+            let c = &mut self.m.borrow_mut().config;
+            let changed = (sensor != c.sensor, power != c.power, polling != c.polling);
+            c.sensor = sensor;
+            c.power = power;
+            c.polling = polling;
+            changed
+        };
+        self.save_config();
+        if power_changed {
+            self.send_power();
+        }
+        if polling_changed {
+            self.send_polling();
+        }
+        if sensor_changed {
+            // The sensor switches travel in the DPI report; send it now, current stages included.
+            if let Some(id) = self.m.borrow_mut().dpi_timer.take() {
+                id.remove();
+            }
+            self.send_dpi();
+        }
+        self.ui.dirty.set_reveal_child(false);
+    }
+
+    // --------------------------------------------------------------- device news
+
+    fn on_update(&self, u: Update) {
+        match u {
+            Update::Connected(link) => {
+                let mut m = self.m.borrow_mut();
+                m.link = Some(link);
+                m.unavailable = None;
+                m.awake = link == Link::Cable;
+            }
+            Update::Disconnected => {
+                let mut m = self.m.borrow_mut();
+                m.link = None;
+                m.awake = false;
+            }
+            Update::Unavailable(msg) => self.m.borrow_mut().unavailable = Some(msg),
+            Update::Battery { percent, awake } => self.on_battery(percent, awake),
+            Update::DpiStage(n) => {
+                self.ui.stage_note.set_label(&format!("Mouse on stage {n}"));
+                let i = usize::from(n.saturating_sub(1)).min(DPI_SLOTS - 1);
+                let color = self.m.borrow().config.app.stage_colors[i];
+                self.ui.light(color, true);
+                self.seen();
+            }
+            Update::Saved { report, seq } => {
+                self.seen();
+                let pending = {
+                    self.settle(report, seq);
+                    let m = self.m.borrow();
+                    let s = &m.state;
+                    m.rejected
+                        || s.pending_dpi.is_some()
+                        || s.pending_power.is_some()
+                        || s.pending_polling.is_some()
+                };
+                if !pending {
+                    self.set_note("Saved to mouse");
+                }
+            }
+            Update::Waiting { .. } => {
+                self.set_note("Waiting for the mouse. Changes go out when it wakes.")
+            }
+            Update::Rejected {
+                report,
+                seq,
+                status,
+            } => {
+                if !self.settle(report, seq) {
+                    return;
+                }
+                self.m.borrow_mut().rejected = true;
+                let msg = format!("The mouse rejected report 0x{report:02x} (status {status})");
+                self.set_note(&msg);
+                self.toast(&msg);
+            }
+        }
+        self.refresh();
+    }
+
+    fn seen(&self) {
+        let mut m = self.m.borrow_mut();
+        m.awake = true;
+        m.last_seen = Some(Instant::now());
+    }
+
+    fn on_battery(&self, percent: u8, awake: bool) {
+        let notify = {
+            let mut m = self.m.borrow_mut();
+            m.awake = awake;
+            m.last_seen = Some(Instant::now());
+            let changed = m.state.battery_percent != Some(percent);
+            m.state.battery_percent = Some(percent);
+            m.state.battery_at = Some(unix_now());
+            let app = m.config.app.clone();
+            let notify =
+                m.alert
+                    .should_notify(percent, app.low_battery_percent, app.low_battery_notify);
+            let fired = m.alert.fired();
+            let alert_changed = m.state.low_alert_fired != fired;
+            m.state.low_alert_fired = fired;
+            let due = changed || alert_changed || m.state_saved_at.elapsed() >= STATE_SAVE_INTERVAL;
+            (due, notify)
+        };
+        if notify.0 {
+            self.save_state();
+        }
+        if notify.1 {
+            let n = gio::Notification::new("Mouse battery low");
+            n.set_body(Some(&format!("Your X3 is at {percent}%.")));
+            n.set_priority(gio::NotificationPriority::High);
+            self.app.send_notification(Some("low-battery"), &n);
+        }
+    }
+
+    fn tick(&self) {
+        {
+            let mut m = self.m.borrow_mut();
+            let stale = m
+                .last_seen
+                .is_none_or(|t| t.elapsed().as_secs() >= AWAKE_TIMEOUT_SECS);
+            if m.link == Some(Link::Receiver) && stale {
+                m.awake = false;
+            }
+        }
+        self.refresh();
+    }
+
+    fn refresh(&self) {
+        let m = self.m.borrow();
+        let line = status::battery_line(m.state.battery_percent, m.state.battery_at, unix_now());
+        let presence = status::presence(m.link, m.awake);
+        let connection = match (m.link, presence) {
+            (Some(Link::Cable), _) => "USB cable".to_string(),
+            (Some(Link::Receiver), Presence::Awake) => "2.4 GHz receiver".into(),
+            (Some(Link::Receiver), _) => "2.4 GHz receiver · mouse asleep or off".into(),
+            (None, _) => m
+                .unavailable
+                .clone()
+                .unwrap_or_else(|| "Not found. Plug in the receiver or the cable.".into()),
+        };
+        self.ui.connection.set_label(match (m.link, presence) {
+            (None, _) if m.unavailable.is_some() => "Unavailable",
+            (None, _) => "Offline",
+            (Some(Link::Cable), _) => "USB",
+            (_, Presence::Awake) => "2.4 GHz",
+            _ => "Asleep",
+        });
+        self.ui.connection.set_tooltip_text(Some(&connection));
+        let battery = if m.link == Some(Link::Cable) && m.state.battery_percent.is_some() {
+            format!("{line} · not reported over the cable")
+        } else if m.link == Some(Link::Cable) {
+            "Not reported over the cable".into()
+        } else {
+            line.clone()
+        };
+        let ui = &self.ui;
+        match m.state.battery_percent {
+            Some(p) => {
+                ui.battery.set_label(&format!("{p}%"));
+                ui.battery_level.set_value(f64::from(p) / 100.0);
+                ui.battery_level.set_css_classes(&[
+                    "battery",
+                    ui::charge_class(p, m.config.app.low_battery_percent),
+                ]);
+            }
+            None => ui.battery.set_label("Battery unknown"),
+        }
+        ui.battery_icon
+            .set_visible(m.state.battery_percent.is_some());
+        ui.battery.set_tooltip_text(Some(&battery));
+        let subtitle = match (&m.note, m.link) {
+            (Some(note), _) => note.as_str(),
+            (None, None) => "Not connected",
+            (None, Some(_)) => "Connected",
+        };
+        self.ui.status.set_label(subtitle);
+        self.ui.status.set_tooltip_text(Some(subtitle));
+
+        let snap = m.config.app.tray.then(|| tray::Snapshot {
+            link: m.link,
+            awake: m.awake,
+            percent: m.state.battery_percent,
+            battery_line: line,
+            low: status::is_low(m.state.battery_percent, m.config.app.low_battery_percent),
+        });
+        drop(m);
+        if let Some(snap) = snap {
+            let mut m = self.m.borrow_mut();
+            if m.tray_snapshot.as_ref() != Some(&snap) {
+                m.tray_snapshot = Some(snap.clone());
+                let _ = self.tray.send(tray::Command::Show(snap));
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------- tray
+
+    /// The tray thread reports a missing tray host itself, so assume the icon
+    /// shows until told otherwise.
+    fn start_tray(&self) {
+        {
+            let mut m = self.m.borrow_mut();
+            m.tray_visible = true;
+            m.tray_snapshot = None;
+        }
+        self.refresh();
+    }
+
+    fn stop_tray(&self) {
+        {
+            let mut m = self.m.borrow_mut();
+            m.tray_visible = false;
+            m.tray_snapshot = None;
+        }
+        let _ = self.tray.send(tray::Command::Hide);
+    }
+
+    fn tray_hides_window(&self) -> bool {
+        let m = self.m.borrow();
+        m.config.app.tray && m.tray_visible
+    }
+
+    fn on_tray(&self, a: tray::Action) {
+        match a {
+            tray::Action::Open => self.ui.window.present(),
+            tray::Action::Quit => self.app.quit(),
+            tray::Action::Visible(v) => {
+                {
+                    let mut m = self.m.borrow_mut();
+                    m.tray_visible = v && m.config.app.tray;
+                }
+                // Never leave the app running with neither a window nor an icon.
+                if !v && !self.ui.window.is_visible() {
+                    self.ui.window.present();
+                }
+            }
+            tray::Action::Failed(e) => {
+                {
+                    let mut m = self.m.borrow_mut();
+                    m.tray_visible = false;
+                }
+                self.toast(&format!("Tray icon unavailable: {e}"));
+                self.ui.window.present();
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    fn toast(&self, msg: &str) {
+        self.ui.toasts.add_toast(adw::Toast::new(msg));
+    }
+
+    fn save_config(&self) {
+        if self.m.borrow().config_locked {
+            self.toast("Settings not saved: the unreadable config file is still in place");
+            return;
+        }
+        if let Err(e) = config::save(&config::config_path(), &self.m.borrow().config) {
+            self.toast(&format!("Could not save settings: {e}"));
+        }
+    }
+
+    fn save_state(&self) {
+        let mut m = self.m.borrow_mut();
+        m.state_saved_at = Instant::now();
+        if let Err(e) = config::save(&config::state_path(), &m.state) {
+            drop(m);
+            self.toast(&format!("Could not save state: {e}"));
+        }
+    }
+}
+
+fn pending_slot(state: &mut State, report: u8) -> Option<&mut Option<Vec<u8>>> {
+    match report {
+        REPORT_DPI => Some(&mut state.pending_dpi),
+        REPORT_POWER => Some(&mut state.pending_power),
+        REPORT_POLLING => Some(&mut state.pending_polling),
+        _ => None,
+    }
+}
+
+fn main() -> glib::ExitCode {
+    let background = std::env::args().skip(1).any(|a| a == "--background");
+    let app = adw::Application::builder().application_id(APP_ID).build();
+    let instance: RefCell<Option<Rc<App>>> = RefCell::default();
+    app.connect_activate(move |app| {
+        if let Some(a) = instance.borrow().as_ref() {
+            a.ui.window.present();
+            return;
+        }
+        let a = App::new(app);
+        if !(background && a.tray_hides_window()) {
+            a.ui.window.present();
+        }
+        *instance.borrow_mut() = Some(a);
+    });
+    // Our own flags are handled above; GApplication would reject them.
+    let argv0: Vec<String> = std::env::args().take(1).collect();
+    app.run_with_args(&argv0)
+}
