@@ -35,7 +35,7 @@ else
     echo "The x3 that cargo has installed isn't from this checkout, so it was left in place: ${installed%:}"
 fi
 
-echo "Removed x3's $removed. Your settings are still in ${XDG_CONFIG_HOME:-$HOME/.config}/x3 and ${XDG_STATE_HOME:-$HOME/.local/state}/x3."
+echo "x3's $removed are gone. Your settings are still in ${XDG_CONFIG_HOME:-$HOME/.config}/x3 and ${XDG_STATE_HOME:-$HOME/.local/state}/x3."
 rule=/etc/udev/rules.d/70-x3-mouse.rules
 if [[ -f "$rule" ]]; then
     echo "To remove the udev rule: sudo rm $rule && sudo udevadm control --reload-rules"
