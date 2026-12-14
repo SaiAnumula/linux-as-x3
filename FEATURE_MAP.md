@@ -4,14 +4,14 @@ The app has one window and an optional tray icon. Its app id is `io.github.SaiAn
 
 ## Window
 
-The 960×680 window shrinks to 720×560. The 3D preview fills the window; the mouse sits centered in the space left of the right-hand column. Drag the model to rotate it; a flick keeps it turning briefly. It holds that angle until you hover a section, switch pages or change DPI. The preview draws only while something changes (a drag, a hover glide, a color or stage pulse), so an idle window uses no CPU. The background waves drift only while the model moves. If OpenGL 3.3 or GLES 3 is unavailable, a centered message replaces the model and the controls still work.
+The 960×680 window shrinks to 720×560. The 3D preview fills the window; the mouse sits centered in the space left of the right-hand column. Drag the model to rotate it; a flick keeps it turning briefly. It holds that angle until you hover a section, switch pages or change DPI. The preview draws only while something changes (a drag, a hover glide, a color or stage pulse), so an idle window uses no CPU. The background waves drift only while the model moves. If OpenGL 3.3 or GLES 3 is unavailable, a centered `3D preview unavailable` replaces the model and the controls still work.
 
 | View | Control or selector | Behaviour |
 |---|---|---|
-| Top left | `.brand`, `.status` | `Attack Shark X3` followed by the latest write result or the connection state (`Saved to mouse`, `Sending…`, `Connected`, `Not connected`). |
-| Top left | `.battery`, `.meta` | Battery gauge and percentage, then the link (`2.4 GHz`, `USB`, `Asleep`, `Offline`). The gauge is green above 50%, amber from 21% to 50%, and red at 20% or below the notification threshold. Hover for the age of the reading. The cable supplies no battery readings. |
+| Top left | `.brand`, `.status` | `Attack Shark X3` followed by the latest write result or the connection state: `Sending…`, `Saved to mouse`, `Waiting for the mouse. Changes go out when it wakes.`, `The mouse rejected report 0x… (status n)` (also a toast), `Device thread stopped; restart the app`, `Connected` or `Not connected`. |
+| Top left | `.battery`, `.meta` | Battery gauge and percentage (`Battery unknown` until a reading arrives), then the link (`2.4 GHz`, `USB`, `Asleep`, `Offline`, `Unavailable`). `Unavailable` means the mouse could not be opened, for example without the udev rule; hover the link for the reason. The gauge is green above 50%, amber from 21% to 50%, and red at 20% or below the notification threshold. Hover for the age of the reading. The cable supplies no battery readings. |
 | Column header | Gear button (`emblem-system-symbolic`) | Switches the column between the mouse controls and App settings. |
-| Mouse | `.stages` rows (`.stage.s0`…`.stage.s7`, `.selected`) | Click a row to make it the starting stage; the preview's sensor light takes that stage's color. Type a DPI and press Enter or leave the field; values snap to multiples of 50 between 50 and 26,000. × removes a stage. **Add stage** appends one (up to eight) and focuses it. Edits go to the mouse 350 ms after the last change. |
+| Mouse | `.stages` rows (`.stage.s0`…`.stage.s7`, `.selected`) | Click a row to make it the starting stage; the preview's sensor light takes that stage's color. Type a DPI and press Enter or leave the field; values snap to multiples of 50 between 50 and 26,000. × removes a stage. **Add stage** appends one (up to eight) and focuses it. Edits go to the mouse 350 ms after the last change. The footer note under the rows reads `Changes save automatically.` after an edit and `Mouse on stage n` when the physical stage button is pressed. |
 | Mouse | `.dot` on each stage | Opens a palette of twelve colors and a `#rrggbb` field. Colors stay in the app; the X3 has no light to show them. |
 | Mouse | 3D preview | Hover the stages to see the underside. The physical stage button updates the preview without changing the saved starting stage. |
 | Mouse | Polling rate, Debounce, Lift-off distance, Angle snapping, Ripple control, Motion sync | Polling rate offers 125, 250, 500 and 1000 Hz. Hover Debounce to see the wheel and buttons. The other rows show the sensor and skates. |
@@ -19,7 +19,11 @@ The 960×680 window shrinks to 720×560. The 3D preview fills the window; the mo
 | Mouse | `.bar` | Appears for unsaved sensor, polling or timer changes. Apply sends them. Discard restores the last applied values. Neither action reverts DPI edits. |
 | App settings | `.swatch`, Move model on hover, Tray icon, Low battery notification, Notify below | Changes save immediately. The accent colors the controls and waves. Turning off **Move model on hover** keeps the camera still when the pointer crosses sections. |
 
+Problems show as toasts: `Not sent: …`, `Could not save settings: …`, `Could not save state: …`, `Tray icon unavailable: …`, and the unreadable-config messages under Files.
+
 ## Tray (`src/tray.rs`)
+
+A low-battery notification, `Mouse battery low` / `Your X3 is at 15%.`, fires once each time the battery drops below the threshold.
 
 The icon is `x3-mouse`, or the red `x3-mouse-low` when the battery is below the threshold. The tooltip reads `X3 · 70%`, `X3 · asleep`, `X3 · on cable` or `X3 · not connected`.
 
@@ -27,8 +31,9 @@ Left-clicking the icon opens the window. The right-click menu has a disabled `Ba
 
 ## Files
 
-- Settings live in `~/.config/x3/config.toml`. `[polling] hz` is 125, 250, 500 or 1000 (default 1000); any other value falls back to 1000. In `[app]`, `accent` accepts `purple` (default), `cyan`, `coral`, `emerald`, `amber` or `ice`. Older files use purple. `hover_pan` (default `true`) and `stage_colors` (eight `0xRRGGBB` integers) are optional; older files get the defaults, and a leftover `dpi_step` is ignored.
-- The last battery reading and the exact bytes of any write the mouse has not confirmed live in `~/.local/state/x3/state.toml`. The app replays those bytes on its next start.
+- Settings live in `~/.config/x3/config.toml`, or under `$XDG_CONFIG_HOME` when it is set to an absolute path. `[polling] hz` is 125, 250, 500 or 1000 (default 1000); any other value falls back to 1000. In `[app]`, `accent` accepts `purple` (default), `cyan`, `coral`, `emerald`, `amber` or `ice`. Older files use purple. `hover_pan` (default `true`) and `stage_colors` (eight `0xRRGGBB` integers) are optional; older files get the defaults, and a leftover `dpi_step` is ignored.
+- If `config.toml` cannot be parsed, the app renames it to `config.toml.bad-<unix time>`, starts with defaults and shows a toast with the new path. If the rename fails, a toast says changes will not be saved until the file is fixed or removed, and saving stays off.
+- The last battery reading and the exact bytes of any write the mouse has not confirmed live in `~/.local/state/x3/state.toml` (`$XDG_STATE_HOME` is honored the same way). The app replays those bytes on its next start.
 
 ## Verification
 
