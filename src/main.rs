@@ -305,6 +305,7 @@ impl App {
             s.connect_value_notify(weak(self, |a, _| a.draft_changed()));
         }
 
+        ui.resend.connect_activated(weak(self, |a, _| a.resend()));
         ui.hover_pan
             .connect_active_notify(weak(self, |a, s: &adw::SwitchRow| {
                 a.m.borrow_mut().config.app.hover_pan = s.is_active();
@@ -632,6 +633,17 @@ impl App {
             self.send_dpi();
         }
         self.ui.dirty.set_reveal_child(false);
+    }
+
+    /// Sends the saved state again, for when another tool changed the mouse.
+    fn resend(&self) {
+        if let Some(id) = self.m.borrow_mut().dpi_timer.take() {
+            id.remove();
+            self.save_config();
+        }
+        self.send_dpi();
+        self.send_power();
+        self.send_polling();
     }
 
     // --------------------------------------------------------------- device news

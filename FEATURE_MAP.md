@@ -18,6 +18,7 @@ The 960×680 window shrinks to 720×560. The 3D preview fills the window; the mo
 | Mouse | Sleep and Deep sleep | Hover either timer or the battery line to see the USB-C port. |
 | Mouse | `.bar` | Appears for unsaved sensor, polling or timer changes. Apply sends them. Discard restores the last applied values. Neither action reverts DPI edits. |
 | App settings | `.swatch`, Move model on hover, Tray icon, Low battery notification, Notify below | Changes save immediately. The accent colors the controls and waves. Turning off **Move model on hover** keeps the camera still when the pointer crosses sections. |
+| App settings | **Send all settings to mouse** (`AdwButtonRow` under MOUSE) | Sends the saved DPI stages, sensor switches, debounce, sleep timers and polling rate again. Unsaved changes in the Mouse page's `.bar` are not included. Writes the mouse doesn't confirm stay queued like any other edit. |
 
 Problems show as toasts: `Not sent: …`, `Could not save settings: …`, `Could not save state: …`, `Tray icon unavailable: …`, and the unreadable-config messages under Files.
 

@@ -64,6 +64,7 @@ pub struct Ui {
     pub notify: adw::SwitchRow,
     pub threshold: adw::SpinRow,
     pub hover_pan: adw::SwitchRow,
+    pub resend: adw::ButtonRow,
     pub swatches: Vec<(Accent, gtk::ToggleButton)>,
     scene: Scene,
     provider: gtk::CssProvider,
@@ -489,6 +490,18 @@ pub fn build(app: &adw::Application) -> Ui {
             threshold.upcast_ref(),
         ]),
     );
+    let resend = adw::ButtonRow::builder()
+        .title("Send all settings to mouse")
+        .build();
+    let resend_note = label(
+        "Use this if another tool changed the mouse's settings.",
+        "note",
+    );
+    resend_note.set_wrap(true);
+    let mouse = gtk::Box::new(Vertical, 6);
+    mouse.append(&group(&[resend.upcast_ref()]));
+    mouse.append(&resend_note);
+    section(&settings, "MOUSE", &mouse);
     pages.add_named(&scrolled(&settings), Some("app"));
 
     let s = scene.clone();
@@ -542,6 +555,7 @@ pub fn build(app: &adw::Application) -> Ui {
         notify,
         threshold,
         hover_pan,
+        resend,
         swatches,
         scene,
         provider,

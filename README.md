@@ -68,7 +68,7 @@ This stops the service and removes the binary, the launcher entry and the icons.
 ## Known limits
 
 - Over the cable the mouse reports no battery level, so x3 shows the last reading from the receiver.
-- The mouse can't report its current settings. If you change them with another tool, x3 doesn't know.
+- The mouse can't report its current settings. If you change them with another tool, x3 doesn't know. Use **Send all settings to mouse** in App settings to send x3's saved settings again.
 - Button remapping and macros aren't implemented, though the protocol supports them.
 
 ## Troubleshooting
