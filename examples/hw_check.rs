@@ -15,7 +15,8 @@ fn main() {
     let secs = args.iter().find_map(|a| a.parse().ok()).unwrap_or(10);
     let write = !args.iter().any(|a| a == "--no-write");
 
-    let c: Config = config::load(&config::config_path()).expect("config readable");
+    let mut c: Config = config::load(&config::config_path()).expect("config readable");
+    c.sanitize();
     println!(
         "config: dpi {:?} start {} | sensor {:?} | power {:?} | polling {} Hz",
         c.dpi.stages,

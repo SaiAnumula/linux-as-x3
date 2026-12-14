@@ -114,16 +114,7 @@ impl App {
             });
             Config::default()
         });
-        for c in &mut config.app.stage_colors {
-            *c &= 0xff_ffff;
-        }
-        if config.dpi.stages.is_empty() || config.dpi.stages.len() > DPI_SLOTS {
-            config.dpi = Default::default();
-        }
-        config.dpi.active = config.dpi.active.min(config.dpi.stages.len() - 1);
-        if !POLLING_RATES.contains(&config.polling.hz) {
-            config.polling = Polling::default();
-        }
+        config.sanitize();
         let mut state: State = config::load(&config::state_path()).unwrap_or_default();
         // Anything else was not written by this app and must not reach the mouse.
         for (id, slot) in [

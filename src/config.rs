@@ -7,12 +7,18 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::protocol::{DPI_SLOTS, Dpi, Polling, Power, Sensor};
+use crate::protocol::{
+    DEBOUNCE_MS_MAX, DEBOUNCE_MS_MIN, DPI_MAX, DPI_MIN, DPI_SLOTS, DPI_STEP, Dpi, POLLING_RATES,
+    Polling, Power, SLEEP_MAX_MINUTES, SLEEP_MIN_MINUTES, Sensor,
+};
 
 /// Default color of each DPI stage, shown on the preview's sensor light.
 pub const STAGE_COLORS: [u32; DPI_SLOTS] = [
     0x5385ff, 0x30e5ff, 0x53ea82, 0xffe95a, 0xff515e, 0xc666ff, 0xffa538, 0xffffff,
 ];
+
+pub const LOW_BATTERY_PERCENT_MIN: u8 = 5;
+pub const LOW_BATTERY_PERCENT_MAX: u8 = 95;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -62,6 +68,40 @@ pub enum Accent {
     Emerald,
     Amber,
     Ice,
+}
+
+impl Config {
+    /// Brings a hand-edited or outdated file back within what the mouse and the
+    /// UI accept, so every report built from it is valid.
+    pub fn sanitize(&mut self) {
+        if self.dpi.stages.is_empty() || self.dpi.stages.len() > DPI_SLOTS {
+            self.dpi = Dpi::default();
+        }
+        for d in &mut self.dpi.stages {
+            let clamped = (*d).clamp(DPI_MIN, DPI_MAX);
+            *d = (clamped + DPI_STEP / 2) / DPI_STEP * DPI_STEP;
+        }
+        self.dpi.active = self.dpi.active.min(self.dpi.stages.len() - 1);
+
+        let p = &mut self.power;
+        // The mouse stores debounce in 2 ms units; round down like the UI does.
+        p.debounce_ms = p.debounce_ms.clamp(DEBOUNCE_MS_MIN, DEBOUNCE_MS_MAX) & !1;
+        for m in [&mut p.sleep_minutes, &mut p.deep_sleep_minutes] {
+            *m = (*m).clamp(SLEEP_MIN_MINUTES, SLEEP_MAX_MINUTES);
+        }
+
+        if !POLLING_RATES.contains(&self.polling.hz) {
+            self.polling = Polling::default();
+        }
+
+        let app = &mut self.app;
+        app.low_battery_percent = app
+            .low_battery_percent
+            .clamp(LOW_BATTERY_PERCENT_MIN, LOW_BATTERY_PERCENT_MAX);
+        for c in &mut app.stage_colors {
+            *c &= 0xff_ffff;
+        }
+    }
 }
 
 impl Default for App {
@@ -192,6 +232,76 @@ mod tests {
         assert_eq!(old.app.accent, Accent::Purple);
         assert!(old.app.hover_pan);
         assert_eq!(old.app.stage_colors, STAGE_COLORS);
+    }
+
+    #[test]
+    fn sanitize_keeps_valid_values_and_repairs_the_rest() {
+        let edge = toml::from_str::<Config>(
+            "[dpi]\nstages = [50, 26000, 50, 26000, 50, 26000, 50, 26000]\nactive = 7\n\
+             [power]\ndebounce_ms = 50\nsleep_minutes = 1\ndeep_sleep_minutes = 60\n\
+             [polling]\nhz = 125\n[app]\nlow_battery_percent = 95\n",
+        )
+        .unwrap();
+        let cases: &[(&str, Option<&str>)] = &[
+            ("", None),
+            (
+                "[app]\nlow_battery_percent = 5\nstage_colors = [0, 1, 2, 3, 4, 5, 6, 0xffffff]",
+                None,
+            ),
+            (
+                "[dpi]\nstages = [825, 0, 26049, 65535]\nactive = 3",
+                Some("[dpi]\nstages = [850, 50, 26000, 26000]\nactive = 3"),
+            ),
+            ("[dpi]\nstages = []\nactive = 4", Some("")),
+            (
+                "[dpi]\nstages = [800, 800, 800, 800, 800, 800, 800, 800, 800]",
+                Some(""),
+            ),
+            (
+                "[dpi]\nstages = [800]\nactive = 9",
+                Some("[dpi]\nstages = [800]\nactive = 0"),
+            ),
+            (
+                "[power]\ndebounce_ms = 5\nsleep_minutes = 0\ndeep_sleep_minutes = 61",
+                Some("[power]\ndebounce_ms = 4\nsleep_minutes = 1\ndeep_sleep_minutes = 60"),
+            ),
+            ("[power]\ndebounce_ms = 0", Some("")),
+            (
+                "[power]\ndebounce_ms = 255\nsleep_minutes = 255",
+                Some("[power]\ndebounce_ms = 50\nsleep_minutes = 60"),
+            ),
+            (
+                "[power]\ndebounce_ms = 13",
+                Some("[power]\ndebounce_ms = 12"),
+            ),
+            ("[polling]\nhz = 333", Some("")),
+            (
+                "[app]\nlow_battery_percent = 200",
+                Some("[app]\nlow_battery_percent = 95"),
+            ),
+            (
+                "[app]\nlow_battery_percent = 0",
+                Some("[app]\nlow_battery_percent = 5"),
+            ),
+            (
+                "[app]\nstage_colors = [0xff123456, 0, 0, 0, 0, 0, 0, 0]",
+                Some("[app]\nstage_colors = [0x123456, 0, 0, 0, 0, 0, 0, 0]"),
+            ),
+        ];
+        let parse = |s: &str| toml::from_str::<Config>(s).unwrap();
+        let mut configs: Vec<(Config, Config)> = cases
+            .iter()
+            .map(|&(input, want)| (parse(input), parse(want.unwrap_or(input))))
+            .collect();
+        configs.push((edge.clone(), edge));
+        for (input, want) in configs {
+            let mut c = input.clone();
+            c.sanitize();
+            assert_eq!(c, want, "from {input:?}");
+            crate::protocol::dpi_report(&c.dpi, &c.sensor).unwrap();
+            crate::protocol::power_report(&c.power).unwrap();
+            crate::protocol::polling_report(&c.polling).unwrap();
+        }
     }
 
     #[test]

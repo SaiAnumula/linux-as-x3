@@ -14,7 +14,7 @@ use gtk::{
 };
 use scene::Scene;
 use x3::{
-    config::Accent,
+    config::{Accent, LOW_BATTERY_PERCENT_MAX, LOW_BATTERY_PERCENT_MIN},
     protocol::{
         DEBOUNCE_MS_MAX, DEBOUNCE_MS_MIN, DPI_MAX, DPI_MIN, DPI_SLOTS, DPI_STEP, POLLING_RATES,
         SLEEP_MAX_MINUTES, SLEEP_MIN_MINUTES,
@@ -474,7 +474,12 @@ pub fn build(app: &adw::Application) -> Ui {
     section(&settings, "PREVIEW", &group(&[hover_pan.upcast_ref()]));
     let tray = switch("Tray icon", "Keep running when the window closes");
     let notify = switch("Low battery notification", "");
-    let threshold = spin("Notify below (%)", 5, 95, 5);
+    let threshold = spin(
+        "Notify below (%)",
+        LOW_BATTERY_PERCENT_MIN,
+        LOW_BATTERY_PERCENT_MAX,
+        5,
+    );
     section(
         &settings,
         "BACKGROUND",
