@@ -9,7 +9,7 @@ Battery, DPI, polling rate and click settings for the Attack Shark X3 wireless m
 - Polling rate (125, 250, 500 or 1000 Hz), click debounce (4 to 50 ms), lift-off distance, angle snapping, ripple control, motion sync and the sleep timers. These are sent when you click Apply.
 - Works over the receiver (`1d57:fa60`) or the USB cable (`1d57:fa61`). When both are connected, x3 uses the cable. Bluetooth isn't supported.
 
-The mouse has no way to report its settings, so x3 stores whatever it last sent in `~/.config/x3/config.toml` (or under `XDG_CONFIG_HOME` if set). The mouse confirms each write. If a write goes unconfirmed, for example because the mouse is asleep, x3 keeps it queued and resends it when the mouse wakes.
+The mouse has no way to report its settings, so x3 stores whatever it last sent in `~/.config/x3/config.toml` (or under `XDG_CONFIG_HOME` if set). The mouse confirms each write. If a write goes unconfirmed, for example because the mouse is asleep, x3 keeps it queued and resends it when the mouse wakes. Over the receiver, the mouse's confirmations come back garbled while it's moving, so a write sent mid-motion stays queued until the mouse is still.
 
 If the config file can't be parsed, x3 moves it to `config.toml.bad-<unix time>` next to the original and starts with defaults. The pending-write queue and last battery reading are in `~/.local/state/x3/state.toml` (or under `XDG_STATE_HOME`).
 
@@ -79,7 +79,7 @@ Run with `X3_DEBUG=1` to log every report sent to and received from the mouse:
 X3_DEBUG=1 x3
 ```
 
-`cargo run --example hw_check -- 10` sends the saved DPI, power and polling settings and prints everything the mouse reports for 10 seconds. Add `--no-write` to only listen. The mouse answers only while it's awake, so move it while the check runs.
+`cargo run --example hw_check -- 10` sends the saved DPI, power and polling settings and prints everything the mouse reports for 10 seconds. Add `--no-write` to only listen. The mouse answers only while it's awake. Over the receiver it also needs to be still, so nudge it to wake it and then let go.
 
 ## Credits
 
