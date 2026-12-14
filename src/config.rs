@@ -170,13 +170,23 @@ pub fn load<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
 }
 
 pub fn save<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
+    use std::io::Write as _;
+
     let text = toml::to_string_pretty(value).map_err(io::Error::other)?;
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
     let tmp = path.with_extension("toml.tmp");
-    fs::write(&tmp, text)?;
-    fs::rename(tmp, path)
+    let mut file = fs::File::create(&tmp)?;
+    file.write_all(text.as_bytes())?;
+    // Without these syncs a power loss can leave an empty file, which would load as defaults.
+    file.sync_all()?;
+    fs::rename(tmp, path)?;
+    let dir = path
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    fs::File::open(dir)?.sync_all()
 }
 
 #[cfg(test)]
