@@ -407,6 +407,14 @@ mod tests {
     }
 
     #[test]
+    fn nonzero_preamble_ack_is_no_answer_not_a_rejection() {
+        let mut t = Fake::replying(vec![vec![ack(REPORT_PREAMBLE, 1)]]);
+        let outcome = deliver(&mut t, &[0x05], |_| {}).unwrap();
+        assert_eq!(outcome, Outcome::NoAck);
+        assert_eq!(t.written, [PREAMBLE.to_vec()]);
+    }
+
+    #[test]
     fn silent_mouse_means_no_ack_and_the_report_is_not_sent() {
         let mut t = Fake::default();
         let outcome = deliver(&mut t, &[0x04], |_| {}).unwrap();
@@ -449,6 +457,43 @@ mod tests {
             ]
         );
         assert_eq!(t.written[1], [0x04, 2]);
+        assert!(q.is_empty());
+    }
+
+    #[test]
+    fn rejected_write_leaves_the_queue_with_its_own_seq_and_flush_continues() {
+        let mut q = Queue::default();
+        q.push(Write {
+            seq: 1,
+            report: vec![0x04, 1],
+        });
+        q.push(Write {
+            seq: 7,
+            report: vec![0x04, 2],
+        });
+        q.push(Write {
+            seq: 8,
+            report: vec![0x05, 1],
+        });
+        let mut t = Fake::replying(vec![
+            vec![ack(REPORT_PREAMBLE, 0)],
+            vec![ack(0x04, 3)],
+            vec![ack(REPORT_PREAMBLE, 0)],
+            vec![ack(0x05, 0)],
+        ]);
+        let mut updates = Vec::new();
+        q.flush(&mut t, |u| updates.push(u)).unwrap();
+        assert_eq!(
+            updates,
+            [
+                Update::Rejected {
+                    report: 4,
+                    seq: 7,
+                    status: 3
+                },
+                Update::Saved { report: 5, seq: 8 }
+            ]
+        );
         assert!(q.is_empty());
     }
 
