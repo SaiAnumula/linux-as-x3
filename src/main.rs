@@ -119,7 +119,7 @@ impl App {
             });
             Config::default()
         });
-        config.sanitize();
+        let reordered = config.sanitize();
         let mut state: State = config::load(&config::state_path()).unwrap_or_default();
         // Anything else was not written by this app and must not reach the mouse.
         for (id, slot) in [
@@ -134,13 +134,18 @@ impl App {
                 *slot = None;
             }
         }
+        // The sorted DPI write sent below replaces any unconfirmed one, and no DPI
+        // settings count as accepted until the mouse confirms it.
+        if reordered {
+            state.pending_dpi = None;
+        }
         let accepted = [
             (REPORT_DPI, &state.pending_dpi),
             (REPORT_POWER, &state.pending_power),
             (REPORT_POLLING, &state.pending_polling),
         ]
         .into_iter()
-        .filter(|(_, slot)| slot.is_none())
+        .filter(|&(id, slot)| slot.is_none() && !(reordered && id == REPORT_DPI))
         .map(|(id, _)| (id, config.clone()))
         .collect();
         let alert = LowBatteryAlert::new(state.low_alert_fired);
@@ -200,6 +205,11 @@ impl App {
         };
         for report in pending {
             this.send_report(report);
+        }
+        // The mouse still cycles the stages in the order the file had them.
+        if reordered {
+            this.save_config();
+            this.send_dpi();
         }
         if this.m.borrow().config.app.tray {
             this.start_tray();
@@ -417,13 +427,15 @@ impl App {
         }
     }
 
-    /// Commits typed DPI for stage `i`; anything unreadable restores the stored value.
+    /// Commits typed DPI for stage `i` and moves it into order; anything unreadable
+    /// restores the stored value.
     fn set_stage(self: &Rc<Self>, i: usize, text: &str) {
         let mut m = self.m.borrow_mut();
         let dpi = &mut m.config.dpi;
         match (ui::parse_dpi(text), dpi.stages.get_mut(i)) {
             (Some(value), Some(stage)) if *stage != value => {
                 *stage = value;
+                dpi.sort();
                 drop(m);
                 self.schedule_dpi();
             }
