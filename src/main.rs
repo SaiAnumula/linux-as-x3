@@ -59,8 +59,8 @@ struct Model {
     tray_snapshot: Option<tray::Snapshot>,
     /// Sequence number of the newest write per report id.
     latest_write: BTreeMap<u8, u64>,
-    /// Config as it was when the newest write per report id was sent.
-    sent: BTreeMap<u8, Config>,
+    /// Config as it was when each unsettled write was sent, by report id and seq.
+    sent: BTreeMap<(u8, u64), Config>,
     /// Config as of the last write the mouse accepted, per report id. Missing
     /// for a report whose write from an earlier run is still unconfirmed.
     accepted: BTreeMap<u8, Config>,
@@ -549,7 +549,7 @@ impl App {
             let seq = m.next_seq;
             m.latest_write.insert(report[0], seq);
             let snapshot = m.config.clone();
-            m.sent.insert(report[0], snapshot);
+            m.sent.insert((report[0], seq), snapshot);
             if let Some(slot) = pending_slot(&mut m.state, report[0]) {
                 *slot = Some(report.clone());
             }
@@ -692,11 +692,14 @@ impl App {
             Update::Saved { report, seq } => {
                 self.seen();
                 let pending = {
-                    if self.settle(report, seq) {
+                    self.settle(report, seq);
+                    {
                         let mut m = self.m.borrow_mut();
-                        if let Some(c) = m.sent.remove(&report) {
+                        if let Some(c) = m.sent.remove(&(report, seq)) {
                             m.accepted.insert(report, c);
                         }
+                        // Older writes of this report were replaced in the queue and never sent.
+                        m.sent.retain(|&(r, s), _| r != report || s > seq);
                     }
                     let m = self.m.borrow();
                     let s = &m.state;
@@ -717,16 +720,28 @@ impl App {
                 seq,
                 status,
             } => {
+                self.m
+                    .borrow_mut()
+                    .sent
+                    .retain(|&(r, s), _| r != report || s > seq);
                 if !self.settle(report, seq) {
                     return;
                 }
                 let restored = {
                     let m = &mut *self.m.borrow_mut();
                     m.rejected = true;
-                    m.sent.remove(&report);
-                    m.accepted
+                    let restored = m
+                        .accepted
                         .get(&report)
-                        .is_some_and(|a| m.config.restore_section(a, report))
+                        .is_some_and(|a| m.config.restore_section(a, report));
+                    // A pending DPI edit would resend the restored values and hide this rejection.
+                    if restored
+                        && report == REPORT_DPI
+                        && let Some(id) = m.dpi_timer.take()
+                    {
+                        id.remove();
+                    }
+                    restored
                 };
                 let what = match report {
                     REPORT_DPI => "DPI and sensor settings",
