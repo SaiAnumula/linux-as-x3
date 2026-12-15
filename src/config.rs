@@ -88,8 +88,9 @@ impl Config {
     }
 
     /// Brings a hand-edited or outdated file back within what the mouse and the
-    /// UI accept, so every report built from it is valid.
-    pub fn sanitize(&mut self) {
+    /// UI accept, so every report built from it is valid. Returns whether the DPI
+    /// stages were reordered, which leaves the mouse cycling the old order.
+    pub fn sanitize(&mut self) -> bool {
         if self.dpi.stages.is_empty() || self.dpi.stages.len() > DPI_SLOTS {
             self.dpi = Dpi::default();
         }
@@ -98,6 +99,7 @@ impl Config {
             *d = (clamped + DPI_STEP / 2) / DPI_STEP * DPI_STEP;
         }
         self.dpi.active = self.dpi.active.min(self.dpi.stages.len() - 1);
+        let reordered = self.dpi.sort();
 
         let p = &mut self.power;
         // The mouse stores debounce in 2 ms units; round down like the UI does.
@@ -117,6 +119,22 @@ impl Config {
         for c in &mut app.stage_colors {
             *c &= 0xff_ffff;
         }
+        reordered
+    }
+}
+
+impl Dpi {
+    /// Orders the stages from lowest to highest, keeping `active` on the same
+    /// stage. Returns whether anything moved.
+    pub fn sort(&mut self) -> bool {
+        if self.stages.is_sorted() {
+            return false;
+        }
+        let mut order: Vec<usize> = (0..self.stages.len()).collect();
+        order.sort_by_key(|&i| self.stages[i]);
+        self.active = order.iter().position(|&i| i == self.active).unwrap_or(0);
+        self.stages = order.iter().map(|&i| self.stages[i]).collect();
+        true
     }
 }
 
@@ -263,7 +281,7 @@ mod tests {
     #[test]
     fn sanitize_keeps_valid_values_and_repairs_the_rest() {
         let edge = toml::from_str::<Config>(
-            "[dpi]\nstages = [50, 26000, 50, 26000, 50, 26000, 50, 26000]\nactive = 7\n\
+            "[dpi]\nstages = [50, 50, 50, 50, 26000, 26000, 26000, 26000]\nactive = 7\n\
              [power]\ndebounce_ms = 50\nsleep_minutes = 1\ndeep_sleep_minutes = 60\n\
              [polling]\nhz = 125\n[app]\nlow_battery_percent = 95\n",
         )
@@ -276,7 +294,15 @@ mod tests {
             ),
             (
                 "[dpi]\nstages = [825, 0, 26049, 65535]\nactive = 3",
-                Some("[dpi]\nstages = [850, 50, 26000, 26000]\nactive = 3"),
+                Some("[dpi]\nstages = [50, 850, 26000, 26000]\nactive = 3"),
+            ),
+            (
+                "[dpi]\nstages = [400, 1200, 800, 1000]\nactive = 2",
+                Some("[dpi]\nstages = [400, 800, 1000, 1200]\nactive = 1"),
+            ),
+            (
+                "[dpi]\nstages = [800, 400, 800]\nactive = 2",
+                Some("[dpi]\nstages = [400, 800, 800]\nactive = 2"),
             ),
             ("[dpi]\nstages = []\nactive = 4", Some("")),
             (
@@ -322,8 +348,14 @@ mod tests {
         configs.push((edge.clone(), edge));
         for (input, want) in configs {
             let mut c = input.clone();
-            c.sanitize();
+            let reordered = c.sanitize();
             assert_eq!(c, want, "from {input:?}");
+            assert!(!c.sanitize(), "sorted twice from {input:?}");
+            assert_eq!(
+                reordered,
+                input.dpi.stages.len() == want.dpi.stages.len() && !input.dpi.stages.is_sorted(),
+                "from {input:?}"
+            );
             crate::protocol::dpi_report(&c.dpi, &c.sensor).unwrap();
             crate::protocol::power_report(&c.power).unwrap();
             crate::protocol::polling_report(&c.polling).unwrap();

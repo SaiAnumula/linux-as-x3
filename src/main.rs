@@ -119,7 +119,7 @@ impl App {
             });
             Config::default()
         });
-        config.sanitize();
+        let reordered = config.sanitize();
         let mut state: State = config::load(&config::state_path()).unwrap_or_default();
         // Anything else was not written by this app and must not reach the mouse.
         for (id, slot) in [
@@ -200,6 +200,11 @@ impl App {
         };
         for report in pending {
             this.send_report(report);
+        }
+        // The mouse still cycles the stages in the order the file had them.
+        if reordered {
+            this.save_config();
+            this.send_dpi();
         }
         if this.m.borrow().config.app.tray {
             this.start_tray();
@@ -417,13 +422,15 @@ impl App {
         }
     }
 
-    /// Commits typed DPI for stage `i`; anything unreadable restores the stored value.
+    /// Commits typed DPI for stage `i` and moves it into order; anything unreadable
+    /// restores the stored value.
     fn set_stage(self: &Rc<Self>, i: usize, text: &str) {
         let mut m = self.m.borrow_mut();
         let dpi = &mut m.config.dpi;
         match (ui::parse_dpi(text), dpi.stages.get_mut(i)) {
             (Some(value), Some(stage)) if *stage != value => {
                 *stage = value;
+                dpi.sort();
                 drop(m);
                 self.schedule_dpi();
             }
