@@ -226,6 +226,9 @@ fn stage_row(
         .css_classes(["flat"])
         .tooltip_text(format!("Remove stage {}", i + 1))
         .valign(Align::Center)
+        // Taking focus would commit a typed DPI, and the re-sort that follows
+        // would put another stage under the pointer before the click lands.
+        .focus_on_click(false)
         .build();
     line.append(&remove);
     let row = gtk::ListBoxRow::builder()
