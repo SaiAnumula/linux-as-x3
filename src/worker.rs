@@ -66,6 +66,8 @@ impl Transport for Device {
 /// The mouse drops writes that arrive right after it accepted one, presumably
 /// while it stores the setting; the vendor app paces writes similarly.
 const SETTLE: Duration = Duration::from_millis(150);
+/// Over the receiver the mouse ignores a report sent right after the preamble ack.
+const PREAMBLE_GAP: Duration = Duration::from_millis(200);
 const PREAMBLE_ACK_TIMEOUT: Duration = Duration::from_millis(400);
 const REPORT_ACK_TIMEOUT: Duration = Duration::from_millis(600);
 const READ_SLICE: Duration = Duration::from_millis(100);
@@ -99,6 +101,9 @@ pub fn deliver(
             Some(0) => {}
             Some(status) if frame[0] != REPORT_PREAMBLE => return Ok(Outcome::Rejected(status)),
             Some(_) | None => return Ok(Outcome::NoAck),
+        }
+        if frame[0] == REPORT_PREAMBLE {
+            std::thread::sleep(PREAMBLE_GAP);
         }
     }
     std::thread::sleep(SETTLE);
