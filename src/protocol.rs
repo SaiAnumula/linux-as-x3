@@ -229,6 +229,60 @@ pub fn is_well_formed(report: &[u8]) -> bool {
     report[end..end + 2] == sum.to_be_bytes()
 }
 
+/// The settings one report carries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Settings {
+    Dpi(Dpi, Sensor),
+    Power(Power),
+    Polling(Polling),
+}
+
+/// Reads back the settings in a report this module built. Anything that would
+/// not encode to exactly the same bytes is refused.
+pub fn decode(r: &[u8]) -> Option<Settings> {
+    if !is_well_formed(r) {
+        return None;
+    }
+    let settings = match r[0] {
+        REPORT_DPI => {
+            let stages = (0..DPI_SLOTS)
+                .filter(|i| r[5] & (1 << i) != 0)
+                .map(|i| {
+                    u16::from_le_bytes([r[8 + i], r[16 + i]])
+                        .checked_add(1)?
+                        .checked_mul(DPI_STEP)
+                })
+                .collect::<Option<Vec<u16>>>()?;
+            let dpi = Dpi {
+                stages,
+                active: usize::from(r[24].checked_sub(1)?),
+            };
+            let sensor = Sensor {
+                lift_off_2mm: r[3] != 0,
+                ripple_control: r[4] != 0,
+                angle_snap: r[6] != 0,
+                motion_sync: r[7] != 0,
+            };
+            let same = dpi_report(&dpi, &sensor).ok()?[..] == *r;
+            same.then_some(Settings::Dpi(dpi, sensor))?
+        }
+        REPORT_POWER => {
+            let power = Power {
+                debounce_ms: r[10].checked_mul(2)?,
+                sleep_minutes: r[9],
+                deep_sleep_minutes: (r[4] & 0xf0) | (r[5] >> 4),
+            };
+            let same = power_report(&power).ok()?[..] == *r;
+            same.then_some(Settings::Power(power))?
+        }
+        REPORT_POLLING => Settings::Polling(Polling {
+            hz: 1000 / u16::from(r[3]),
+        }),
+        _ => return None,
+    };
+    Some(settings)
+}
+
 /// Unsolicited input report 0x03 from the config interface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
@@ -374,6 +428,40 @@ mod tests {
             assert_eq!(r[10], 25);
             assert!(checksum_ok(&r, 3, 11));
         }
+    }
+
+    #[test]
+    fn reports_decode_to_the_settings_they_carry() {
+        let dpi = Dpi {
+            stages: vec![DPI_MIN, 800, 12_350, DPI_MAX],
+            active: 2,
+        };
+        let sensor = Sensor {
+            lift_off_2mm: true,
+            ripple_control: false,
+            angle_snap: true,
+            motion_sync: true,
+        };
+        let power = Power {
+            debounce_ms: 12,
+            sleep_minutes: 3,
+            deep_sleep_minutes: 47,
+        };
+        let r = dpi_report(&dpi, &sensor).unwrap();
+        assert_eq!(decode(&r), Some(Settings::Dpi(dpi, sensor)));
+        let r = power_report(&power).unwrap();
+        assert_eq!(decode(&r), Some(Settings::Power(power)));
+        for hz in POLLING_RATES {
+            let r = polling_report(&Polling { hz }).unwrap();
+            assert_eq!(decode(&r), Some(Settings::Polling(Polling { hz })));
+        }
+
+        // A checksum-valid report no settings encode to, here starting on a missing stage.
+        let mut r = dpi_report(&Dpi::default(), &Sensor::default()).unwrap();
+        r[24] = 8;
+        put_checksum(&mut r, 3, 50);
+        assert!(is_well_formed(&r));
+        assert_eq!(decode(&r), None);
     }
 
     #[test]
