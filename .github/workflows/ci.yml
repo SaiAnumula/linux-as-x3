@@ -37,4 +37,7 @@ jobs:
       - name: Run tests
         run: cargo test --locked
       - name: Check shell scripts
-        run: bash -n install.sh uninstall.sh
+        # bash -n reads only its first file; the rest become arguments.
+        run: |
+          bash -n install.sh
+          bash -n uninstall.sh
