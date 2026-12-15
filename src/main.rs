@@ -481,11 +481,23 @@ impl App {
     }
 
     fn remove_stage(self: &Rc<Self>, i: usize) {
+        // The × leaves focus where it was, so a DPI still being typed in another
+        // row has not been committed yet; keep it before the rebuild resets the text.
+        let typed = self.ui.stages.iter().enumerate().find_map(|(j, s)| {
+            let focused = s
+                .entry
+                .state_flags()
+                .contains(gtk::StateFlags::FOCUS_WITHIN);
+            focused.then(|| ui::parse_dpi(&s.entry.text()).map(|v| (j, v)))?
+        });
         {
             let c = &mut self.m.borrow_mut().config;
             let dpi = &mut c.dpi;
             if dpi.stages.len() <= 1 || i >= dpi.stages.len() {
                 return;
+            }
+            if let Some((j, value)) = typed.filter(|&(j, _)| j != i) {
+                dpi.stages[j] = value;
             }
             dpi.stages.remove(i);
             // The color goes with its stage; the freed one waits at the end for the next add.
@@ -493,6 +505,7 @@ impl App {
             if dpi.active > i || dpi.active >= dpi.stages.len() {
                 dpi.active = dpi.active.saturating_sub(1);
             }
+            dpi.sort();
         }
         self.repaint();
         self.schedule_dpi();
