@@ -7,6 +7,7 @@ Battery, DPI, polling rate and click settings for the Attack Shark X3 wireless m
 - Battery level over the 2.4 GHz receiver, with an optional low-battery notification.
 - Up to 8 DPI stages (50 to 26,000 in steps of 50), sent to the mouse as soon as you change them.
 - Polling rate (125, 250, 500 or 1000 Hz), click debounce (4 to 50 ms), lift-off distance, angle snapping, ripple control, motion sync and the sleep timers. These are sent when you click Apply.
+- Button remapping for the left, right, wheel, DPI and side buttons: clicks, back and forward, double click, DPI cycle, up or down, media keys, or disabled. Also sent on Apply. A mapping with no left click is refused.
 - Works over the receiver (`1d57:fa60`) or the USB cable (`1d57:fa61`). When both are connected, x3 uses the cable. Bluetooth isn't supported.
 
 The mouse has no way to report its settings, so x3 stores whatever it last sent in `~/.config/x3/config.toml` (or under `XDG_CONFIG_HOME` if set). The mouse confirms each write. If a write goes unconfirmed, for example because the mouse is asleep, x3 keeps it queued and resends it when the mouse wakes. Over the receiver, the mouse's confirmations come back garbled while it's moving, so a write sent mid-motion stays queued until the mouse is still. If the mouse refuses a write, x3 puts those settings back to the last ones the mouse accepted.
