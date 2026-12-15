@@ -59,6 +59,11 @@ struct Model {
     tray_snapshot: Option<tray::Snapshot>,
     /// Sequence number of the newest write per report id.
     latest_write: BTreeMap<u8, u64>,
+    /// Config as it was when the newest write per report id was sent.
+    sent: BTreeMap<u8, Config>,
+    /// Config as of the last write the mouse accepted, per report id. Missing
+    /// for a report whose write from an earlier run is still unconfirmed.
+    accepted: BTreeMap<u8, Config>,
     next_seq: u64,
     alert: LowBatteryAlert,
     /// The newest write was refused; a later confirmation must not hide that.
@@ -129,6 +134,15 @@ impl App {
                 *slot = None;
             }
         }
+        let accepted = [
+            (REPORT_DPI, &state.pending_dpi),
+            (REPORT_POWER, &state.pending_power),
+            (REPORT_POLLING, &state.pending_polling),
+        ]
+        .into_iter()
+        .filter(|(_, slot)| slot.is_none())
+        .map(|(id, _)| (id, config.clone()))
+        .collect();
         let alert = LowBatteryAlert::new(state.low_alert_fired);
 
         let (commands, command_rx) = mpsc::channel();
@@ -154,6 +168,8 @@ impl App {
                 tray_visible: false,
                 tray_snapshot: None,
                 latest_write: BTreeMap::new(),
+                sent: BTreeMap::new(),
+                accepted,
                 next_seq: 0,
                 alert,
                 rejected: false,
@@ -532,6 +548,8 @@ impl App {
             m.next_seq += 1;
             let seq = m.next_seq;
             m.latest_write.insert(report[0], seq);
+            let snapshot = m.config.clone();
+            m.sent.insert(report[0], snapshot);
             if let Some(slot) = pending_slot(&mut m.state, report[0]) {
                 *slot = Some(report.clone());
             }
@@ -674,7 +692,12 @@ impl App {
             Update::Saved { report, seq } => {
                 self.seen();
                 let pending = {
-                    self.settle(report, seq);
+                    if self.settle(report, seq) {
+                        let mut m = self.m.borrow_mut();
+                        if let Some(c) = m.sent.remove(&report) {
+                            m.accepted.insert(report, c);
+                        }
+                    }
                     let m = self.m.borrow();
                     let s = &m.state;
                     m.rejected
@@ -697,8 +720,32 @@ impl App {
                 if !self.settle(report, seq) {
                     return;
                 }
-                self.m.borrow_mut().rejected = true;
-                let msg = format!("The mouse rejected report 0x{report:02x} (status {status})");
+                let restored = {
+                    let m = &mut *self.m.borrow_mut();
+                    m.rejected = true;
+                    m.sent.remove(&report);
+                    m.accepted
+                        .get(&report)
+                        .is_some_and(|a| m.config.restore_section(a, report))
+                };
+                let what = match report {
+                    REPORT_DPI => "DPI and sensor settings",
+                    REPORT_POWER => "power settings",
+                    REPORT_POLLING => "polling settings",
+                    _ => "settings",
+                };
+                let msg = if restored {
+                    self.save_config();
+                    self.load_widgets();
+                    self.rebuild_dpi();
+                    format!(
+                        "The mouse rejected the {what} (report 0x{report:02x}, status {status}). Restored the last accepted ones."
+                    )
+                } else {
+                    format!(
+                        "The mouse rejected the {what} (report 0x{report:02x}, status {status}). The last accepted ones are unknown, so the values were kept."
+                    )
+                };
                 self.set_note(&msg);
                 self.toast(&msg);
             }
