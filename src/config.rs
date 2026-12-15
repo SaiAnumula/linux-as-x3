@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::protocol::{
     DEBOUNCE_MS_MAX, DEBOUNCE_MS_MIN, DPI_MAX, DPI_MIN, DPI_SLOTS, DPI_STEP, Dpi, POLLING_RATES,
-    Polling, Power, SLEEP_MAX_MINUTES, SLEEP_MIN_MINUTES, Sensor,
+    Polling, Power, REPORT_DPI, REPORT_POLLING, REPORT_POWER, SLEEP_MAX_MINUTES, SLEEP_MIN_MINUTES,
+    Sensor,
 };
 
 /// Default color of each DPI stage, shown on the preview's sensor light.
@@ -71,6 +72,21 @@ pub enum Accent {
 }
 
 impl Config {
+    /// Copies from `from` the settings that report `report` carries (the DPI
+    /// report also carries the sensor switches). Returns false for other ids.
+    pub fn restore_section(&mut self, from: &Config, report: u8) -> bool {
+        match report {
+            REPORT_DPI => {
+                self.dpi = from.dpi.clone();
+                self.sensor = from.sensor;
+            }
+            REPORT_POWER => self.power = from.power,
+            REPORT_POLLING => self.polling = from.polling,
+            _ => return false,
+        }
+        true
+    }
+
     /// Brings a hand-edited or outdated file back within what the mouse and the
     /// UI accept, so every report built from it is valid.
     pub fn sanitize(&mut self) {
@@ -311,6 +327,51 @@ mod tests {
             crate::protocol::dpi_report(&c.dpi, &c.sensor).unwrap();
             crate::protocol::power_report(&c.power).unwrap();
             crate::protocol::polling_report(&c.polling).unwrap();
+        }
+    }
+
+    #[test]
+    fn restore_section_copies_only_that_reports_settings() {
+        let mut accepted = Config::default();
+        accepted.dpi.stages = vec![800];
+        accepted.sensor.angle_snap = true;
+        accepted.power.debounce_ms = 8;
+        accepted.polling.hz = 500;
+        accepted.app.tray = true;
+        let current = Config::default();
+        let cases = [
+            (
+                REPORT_DPI,
+                Some(Config {
+                    dpi: accepted.dpi.clone(),
+                    sensor: accepted.sensor,
+                    ..current.clone()
+                }),
+            ),
+            (
+                REPORT_POWER,
+                Some(Config {
+                    power: accepted.power,
+                    ..current.clone()
+                }),
+            ),
+            (
+                REPORT_POLLING,
+                Some(Config {
+                    polling: accepted.polling,
+                    ..current.clone()
+                }),
+            ),
+            (0x07, None),
+        ];
+        for (report, want) in cases {
+            let mut c = current.clone();
+            assert_eq!(c.restore_section(&accepted, report), want.is_some());
+            assert_eq!(
+                c,
+                want.unwrap_or_else(|| current.clone()),
+                "report {report:#04x}"
+            );
         }
     }
 
