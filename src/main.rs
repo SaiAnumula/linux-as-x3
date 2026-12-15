@@ -134,13 +134,18 @@ impl App {
                 *slot = None;
             }
         }
+        // The sorted DPI write sent below replaces any unconfirmed one, and no DPI
+        // settings count as accepted until the mouse confirms it.
+        if reordered {
+            state.pending_dpi = None;
+        }
         let accepted = [
             (REPORT_DPI, &state.pending_dpi),
             (REPORT_POWER, &state.pending_power),
             (REPORT_POLLING, &state.pending_polling),
         ]
         .into_iter()
-        .filter(|(_, slot)| slot.is_none())
+        .filter(|&(id, slot)| slot.is_none() && !(reordered && id == REPORT_DPI))
         .map(|(id, _)| (id, config.clone()))
         .collect();
         let alert = LowBatteryAlert::new(state.low_alert_fired);
