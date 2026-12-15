@@ -8,9 +8,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::protocol::{
-    DEBOUNCE_MS_MAX, DEBOUNCE_MS_MIN, DPI_MAX, DPI_MIN, DPI_SLOTS, DPI_STEP, Dpi, POLLING_RATES,
-    Polling, Power, REPORT_DPI, REPORT_POLLING, REPORT_POWER, SLEEP_MAX_MINUTES, SLEEP_MIN_MINUTES,
-    Sensor,
+    self, DEBOUNCE_MS_MAX, DEBOUNCE_MS_MIN, DPI_MAX, DPI_MIN, DPI_SLOTS, DPI_STEP, Dpi,
+    POLLING_RATES, Polling, Power, REPORT_DPI, REPORT_POLLING, REPORT_POWER, SLEEP_MAX_MINUTES,
+    SLEEP_MIN_MINUTES, Sensor, Settings,
 };
 
 /// Default color of each DPI stage, shown on the preview's sensor light.
@@ -83,6 +83,21 @@ impl Config {
             REPORT_POWER => self.power = from.power,
             REPORT_POLLING => self.polling = from.polling,
             _ => return false,
+        }
+        true
+    }
+
+    /// Overwrites the settings `report` carries with its contents. Returns
+    /// whether the report could be read.
+    pub fn apply_report(&mut self, report: &[u8]) -> bool {
+        match protocol::decode(report) {
+            Some(Settings::Dpi(dpi, sensor)) => {
+                self.dpi = dpi;
+                self.sensor = sensor;
+            }
+            Some(Settings::Power(power)) => self.power = power,
+            Some(Settings::Polling(polling)) => self.polling = polling,
+            None => return false,
         }
         true
     }

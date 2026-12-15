@@ -129,7 +129,7 @@ impl App {
         ] {
             if slot
                 .as_ref()
-                .is_some_and(|r| r.first() != Some(&id) || !protocol::is_well_formed(r))
+                .is_some_and(|r| r.first() != Some(&id) || protocol::decode(r).is_none())
             {
                 *slot = None;
             }
@@ -372,22 +372,52 @@ impl App {
         self.repaint();
         ui.hover_pan.set_active(c.app.hover_pan);
         ui.set_hover_pan(c.app.hover_pan);
-        ui.lift_off.set_selected(c.sensor.lift_off_2mm.into());
-        let polling = POLLING_RATES.iter().position(|&hz| hz == c.polling.hz);
-        ui.polling
-            .set_selected(polling.unwrap_or(POLLING_RATES.len() - 1) as u32);
-        ui.debounce.set_value(c.power.debounce_ms.into());
-        ui.angle_snap.set_active(c.sensor.angle_snap);
-        ui.ripple.set_active(c.sensor.ripple_control);
-        ui.motion_sync.set_active(c.sensor.motion_sync);
-        ui.sleep.set_value(c.power.sleep_minutes.into());
-        ui.deep_sleep.set_value(c.power.deep_sleep_minutes.into());
+        self.set_section(&c, REPORT_DPI);
+        self.set_section(&c, REPORT_POWER);
+        self.set_section(&c, REPORT_POLLING);
         ui.tray.set_active(c.app.tray);
         ui.notify.set_active(c.app.low_battery_notify);
         ui.threshold.set_value(c.app.low_battery_percent.into());
         ui.threshold.set_sensitive(c.app.low_battery_notify);
         ui.dirty.set_reveal_child(false);
         self.loading.set(false);
+    }
+
+    /// Shows the stored settings of one report after the mouse rejected it,
+    /// leaving unapplied edits in the other sections as they are.
+    fn load_section(&self, report: u8) {
+        let c = self.m.borrow().config.clone();
+        self.loading.set(true);
+        self.set_section(&c, report);
+        self.loading.set(false);
+        if report == REPORT_DPI {
+            self.rebuild_dpi();
+        }
+        self.draft_changed();
+    }
+
+    /// Sets the controls of one report's settings; the caller holds `loading`.
+    fn set_section(&self, c: &Config, report: u8) {
+        let ui = &self.ui;
+        match report {
+            REPORT_DPI => {
+                ui.lift_off.set_selected(c.sensor.lift_off_2mm.into());
+                ui.angle_snap.set_active(c.sensor.angle_snap);
+                ui.ripple.set_active(c.sensor.ripple_control);
+                ui.motion_sync.set_active(c.sensor.motion_sync);
+            }
+            REPORT_POWER => {
+                ui.debounce.set_value(c.power.debounce_ms.into());
+                ui.sleep.set_value(c.power.sleep_minutes.into());
+                ui.deep_sleep.set_value(c.power.deep_sleep_minutes.into());
+            }
+            REPORT_POLLING => {
+                let polling = POLLING_RATES.iter().position(|&hz| hz == c.polling.hz);
+                ui.polling
+                    .set_selected(polling.unwrap_or(POLLING_RATES.len() - 1) as u32);
+            }
+            _ => {}
+        }
     }
 
     // ----------------------------------------------------------------- DPI stages
@@ -563,7 +593,10 @@ impl App {
 
     /// Records `report` as pending (so a restart replays it) and queues it.
     fn send_report(&self, report: Vec<u8>) {
-        if !protocol::is_well_formed(&report) {
+        // Taken from the report, not the config: a write replayed from an
+        // earlier run carries what was sent then, even if the file changed since.
+        let mut snapshot = self.m.borrow().config.clone();
+        if !snapshot.apply_report(&report) {
             self.toast("Not sent: malformed report");
             return;
         }
@@ -573,7 +606,6 @@ impl App {
             m.next_seq += 1;
             let seq = m.next_seq;
             m.latest_write.insert(report[0], seq);
-            let snapshot = m.config.clone();
             m.sent.insert((report[0], seq), snapshot);
             if let Some(slot) = pending_slot(&mut m.state, report[0]) {
                 *slot = Some(report.clone());
@@ -776,8 +808,7 @@ impl App {
                 };
                 let msg = if restored {
                     self.save_config();
-                    self.load_widgets();
-                    self.rebuild_dpi();
+                    self.load_section(report);
                     format!(
                         "The mouse rejected the {what} (report 0x{report:02x}, status {status}). Restored the last accepted ones."
                     )
