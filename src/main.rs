@@ -291,7 +291,16 @@ impl App {
                 }));
             let typed = gtk::EventControllerFocus::new();
             typed.connect_leave(weak(self, move |a, f: &gtk::EventControllerFocus| {
-                if let Some(e) = f.widget().and_downcast::<gtk::Entry>() {
+                let Some(e) = f.widget().and_downcast::<gtk::Entry>() else {
+                    return;
+                };
+                // Switching to another window also fires leave, but the entry keeps
+                // the window's focus; only a move inside the window ends the edit.
+                let still_focused = e
+                    .root()
+                    .and_then(|r| r.focus())
+                    .is_some_and(|w| w.is_ancestor(&e));
+                if !still_focused {
                     a.set_stage(i, &e.text());
                 }
             }));
