@@ -8,9 +8,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::protocol::{
-    self, DEBOUNCE_MS_MAX, DEBOUNCE_MS_MIN, DPI_MAX, DPI_MIN, DPI_SLOTS, DPI_STEP, Dpi,
-    POLLING_RATES, Polling, Power, REPORT_DPI, REPORT_POLLING, REPORT_POWER, SLEEP_MAX_MINUTES,
-    SLEEP_MIN_MINUTES, Sensor, Settings,
+    self, Buttons, DEBOUNCE_MS_MAX, DEBOUNCE_MS_MIN, DPI_MAX, DPI_MIN, DPI_SLOTS, DPI_STEP, Dpi,
+    POLLING_RATES, Polling, Power, REPORT_BUTTONS, REPORT_DPI, REPORT_POLLING, REPORT_POWER,
+    SLEEP_MAX_MINUTES, SLEEP_MIN_MINUTES, Sensor, Settings,
 };
 
 /// Default color of each DPI stage, shown on the preview's sensor light.
@@ -28,6 +28,7 @@ pub struct Config {
     pub sensor: Sensor,
     pub power: Power,
     pub polling: Polling,
+    pub buttons: Buttons,
     pub app: App,
 }
 
@@ -55,6 +56,7 @@ pub struct State {
     pub pending_dpi: Option<Vec<u8>>,
     pub pending_power: Option<Vec<u8>>,
     pub pending_polling: Option<Vec<u8>>,
+    pub pending_buttons: Option<Vec<u8>>,
     /// The low-battery notification already fired for the current drop.
     pub low_alert_fired: bool,
 }
@@ -82,6 +84,7 @@ impl Config {
             }
             REPORT_POWER => self.power = from.power,
             REPORT_POLLING => self.polling = from.polling,
+            REPORT_BUTTONS => self.buttons = from.buttons,
             _ => return false,
         }
         true
@@ -97,6 +100,7 @@ impl Config {
             }
             Some(Settings::Power(power)) => self.power = power,
             Some(Settings::Polling(polling)) => self.polling = polling,
+            Some(Settings::Buttons(buttons)) => self.buttons = buttons,
             None => return false,
         }
         true
@@ -125,6 +129,9 @@ impl Config {
 
         if !POLLING_RATES.contains(&self.polling.hz) {
             self.polling = Polling::default();
+        }
+        if !self.buttons.has_left_click() {
+            self.buttons = Buttons::default();
         }
 
         let app = &mut self.app;
@@ -254,6 +261,7 @@ mod tests {
         c.app.accent = Accent::Cyan;
         c.app.hover_pan = false;
         c.app.stage_colors[2] = 0x123456;
+        c.buttons.forward = protocol::Action::VolumeUp;
         save(&path, &c).unwrap();
         let back: Config = load(&path).unwrap();
         fs::remove_file(&path).unwrap();
@@ -269,6 +277,7 @@ mod tests {
             pending_dpi: Some(vec![0x04, 0x38, 0x01, 0xff]),
             pending_power: None,
             pending_polling: Some(vec![0x06, 0x09, 0x01, 0x02, 0xfd, 0, 0, 0, 0]),
+            pending_buttons: Some(vec![0x08, 0x3b, 0x01, 0x02]),
             low_alert_fired: true,
         };
         save(&path, &st).unwrap();
@@ -285,6 +294,7 @@ mod tests {
         assert_eq!(c.dpi, Dpi::default());
         assert_eq!(c.polling.hz, 1000);
         assert_eq!(c.app, App::default());
+        assert_eq!(c.buttons, Buttons::default());
         // Files from before the stage editor still carry the fine-tune step.
         let old: Config = toml::from_str("[app]\ntray = true\ndpi_step = 100").unwrap();
         assert!(old.app.tray);
@@ -298,7 +308,8 @@ mod tests {
         let edge = toml::from_str::<Config>(
             "[dpi]\nstages = [50, 50, 50, 50, 26000, 26000, 26000, 26000]\nactive = 7\n\
              [power]\ndebounce_ms = 50\nsleep_minutes = 1\ndeep_sleep_minutes = 60\n\
-             [polling]\nhz = 125\n[app]\nlow_battery_percent = 95\n",
+             [polling]\nhz = 125\n[app]\nlow_battery_percent = 95\n\
+             [buttons]\nleft = \"disabled\"\nback = \"left\"\n",
         )
         .unwrap();
         let cases: &[(&str, Option<&str>)] = &[
@@ -354,6 +365,10 @@ mod tests {
                 "[app]\nstage_colors = [0xff123456, 0, 0, 0, 0, 0, 0, 0]",
                 Some("[app]\nstage_colors = [0x123456, 0, 0, 0, 0, 0, 0, 0]"),
             ),
+            (
+                "[buttons]\nleft = \"right\"\nright = \"double_click\"",
+                Some(""),
+            ),
         ];
         let parse = |s: &str| toml::from_str::<Config>(s).unwrap();
         let mut configs: Vec<(Config, Config)> = cases
@@ -374,6 +389,7 @@ mod tests {
             crate::protocol::dpi_report(&c.dpi, &c.sensor).unwrap();
             crate::protocol::power_report(&c.power).unwrap();
             crate::protocol::polling_report(&c.polling).unwrap();
+            crate::protocol::buttons_report(&c.buttons).unwrap();
         }
     }
 
@@ -384,6 +400,7 @@ mod tests {
         accepted.sensor.angle_snap = true;
         accepted.power.debounce_ms = 8;
         accepted.polling.hz = 500;
+        accepted.buttons.back = protocol::Action::Mute;
         accepted.app.tray = true;
         let current = Config::default();
         let cases = [
@@ -406,6 +423,13 @@ mod tests {
                 REPORT_POLLING,
                 Some(Config {
                     polling: accepted.polling,
+                    ..current.clone()
+                }),
+            ),
+            (
+                REPORT_BUTTONS,
+                Some(Config {
+                    buttons: accepted.buttons,
                     ..current.clone()
                 }),
             ),
