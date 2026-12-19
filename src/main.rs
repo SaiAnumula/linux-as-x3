@@ -17,7 +17,7 @@ use x3::protocol::{
     self, DEBOUNCE_MS_MIN, DPI_MAX, DPI_SLOTS, POLLING_RATES, Polling, Power, REPORT_DPI,
     REPORT_POLLING, REPORT_POWER, Sensor,
 };
-use x3::status::{self, AWAKE_TIMEOUT_SECS, LowBatteryAlert, Presence};
+use x3::status::{self, AWAKE_TIMEOUT_SECS, Alert, LowBatteryAlert, Presence};
 use x3::worker::{self, Update, Write};
 
 use ui::Ui;
@@ -68,6 +68,11 @@ struct Model {
     alert: LowBatteryAlert,
     /// The newest write was refused; a later confirmation must not hide that.
     rejected: bool,
+    /// Shown above the column until resolved or dismissed.
+    problem: Option<Alert>,
+    /// Stage the mouse reported after its stage button was pressed; unknown
+    /// again once the stages change.
+    hw_stage: Option<usize>,
     /// The config file was unreadable and could not be moved aside, so saving
     /// would destroy it.
     config_locked: bool,
@@ -178,6 +183,8 @@ impl App {
                 next_seq: 0,
                 alert,
                 rejected: false,
+                problem: None,
+                hw_stage: None,
                 config_locked,
                 dpi_timer: None,
                 state_saved_at: Instant::now(),
@@ -222,6 +229,9 @@ impl App {
                 while let Ok(u) = update_rx.recv().await {
                     this.on_update(u);
                 }
+                // The worker returns only once the app drops its command sender,
+                // so a closed channel here means the thread died.
+                this.device_stopped();
             }
         ));
         glib::spawn_future_local(glib::clone!(
@@ -310,6 +320,9 @@ impl App {
                 .connect_clicked(weak(self, move |a, _| a.remove_stage(i)));
         }
         ui.add.connect_clicked(weak(self, |a, _| a.add_stage()));
+        ui.alert
+            .dismiss
+            .connect_clicked(weak(self, |a, _| a.set_alert(None)));
         for &(color, ref b) in &ui.palette {
             b.connect_clicked(weak(self, move |a, _| a.set_stage_color(color)));
         }
@@ -400,6 +413,7 @@ impl App {
         self.set_section(&c, report);
         self.loading.set(false);
         if report == REPORT_DPI {
+            self.m.borrow_mut().hw_stage = None;
             self.rebuild_dpi();
         }
         self.draft_changed();
@@ -432,13 +446,16 @@ impl App {
     // ----------------------------------------------------------------- DPI stages
 
     fn rebuild_dpi(&self) {
-        let c = &self.m.borrow().config;
+        let m = &self.m.borrow();
+        let c = &m.config;
         let dpi = &c.dpi;
         let ui = &self.ui;
         self.loading.set(true);
         for (i, stage) in ui.stages.iter().enumerate() {
             stage.row.set_visible(i < dpi.stages.len());
             stage.remove.set_visible(dpi.stages.len() > 1);
+            stage.start.set_visible(i == dpi.active);
+            stage.live.set_visible(m.hw_stage == Some(i));
             if let Some(value) = dpi.stages.get(i) {
                 let text = value.to_string();
                 if stage.entry.text() != text {
@@ -551,13 +568,13 @@ impl App {
     }
 
     fn schedule_dpi(self: &Rc<Self>) {
+        self.m.borrow_mut().hw_stage = None;
         self.rebuild_dpi();
         let color = {
             let c = &self.m.borrow().config;
             c.app.stage_colors[c.dpi.active]
         };
         self.ui.light(color, true);
-        self.ui.stage_note.set_label("Changes save automatically.");
         let w = Rc::downgrade(self);
         let id = glib::timeout_add_local_once(DPI_SEND_DELAY, move || {
             if let Some(a) = w.upgrade() {
@@ -574,6 +591,10 @@ impl App {
     // ------------------------------------------------------------- sending writes
 
     fn send_dpi(&self) {
+        // The report carries the starting stage, so the mouse may leave the one it reported.
+        if self.m.borrow_mut().hw_stage.take().is_some() {
+            self.rebuild_dpi();
+        }
         let report = {
             let c = &self.m.borrow().config;
             protocol::dpi_report(&c.dpi, &c.sensor).map(|r| r.to_vec())
@@ -622,12 +643,47 @@ impl App {
             seq
         };
         self.save_state();
-        let note = if self.commands.send(Write { seq, report }).is_ok() {
-            "Sending…"
+        if self.commands.send(Write { seq, report }).is_ok() {
+            self.set_note("Sending…");
         } else {
-            "Device thread stopped; restart the app"
+            self.device_stopped();
+        }
+    }
+
+    fn device_stopped(&self) {
+        self.set_alert(Some(Alert::Stopped));
+    }
+
+    /// A stopped device thread outranks anything else and cannot be dismissed.
+    fn set_alert(&self, alert: Option<Alert>) {
+        let alert = {
+            let mut m = self.m.borrow_mut();
+            if m.problem == Some(Alert::Stopped) {
+                return;
+            }
+            m.problem = alert;
+            if let Some(a) = alert {
+                m.note = Some(a.title());
+            }
+            alert
         };
-        self.set_note(note);
+        let v = &self.ui.alert;
+        if let Some(a) = alert {
+            v.title.set_label(&a.title());
+            v.body.set_label(a.body());
+            v.detail.set_label(&a.detail());
+            v.dismiss.set_visible(a.dismissible());
+            v.frame.set_css_classes(&[
+                "alert",
+                if a == Alert::Stopped {
+                    "error"
+                } else {
+                    "warning"
+                },
+            ]);
+        }
+        v.revealer.set_reveal_child(alert.is_some());
+        self.refresh();
     }
 
     /// Clears the pending copy if `seq` is the newest write of `report`.
@@ -742,23 +798,38 @@ impl App {
                 m.awake = link == Link::Cable;
             }
             Update::Disconnected => {
-                let mut m = self.m.borrow_mut();
-                m.link = None;
-                m.awake = false;
+                {
+                    let mut m = self.m.borrow_mut();
+                    m.link = None;
+                    m.awake = false;
+                    m.hw_stage = None;
+                }
+                self.rebuild_dpi();
             }
             Update::Unavailable(msg) => self.m.borrow_mut().unavailable = Some(msg),
             Update::Battery { percent, awake } => self.on_battery(percent, awake),
             Update::DpiStage(n) => {
-                self.ui.stage_note.set_label(&format!("Mouse on stage {n}"));
                 let i = usize::from(n.saturating_sub(1)).min(DPI_SLOTS - 1);
-                let color = self.m.borrow().config.app.stage_colors[i];
+                let color = {
+                    let mut m = self.m.borrow_mut();
+                    m.hw_stage = (i < m.config.dpi.stages.len()).then_some(i);
+                    m.config.app.stage_colors[i]
+                };
+                self.rebuild_dpi();
                 self.ui.light(color, true);
                 self.seen();
             }
             Update::Saved { report, seq } => {
                 self.seen();
+                let resolved = self.settle(report, seq)
+                    && matches!(
+                        self.m.borrow().problem,
+                        Some(Alert::Rejected { report: r, .. }) if r == report
+                    );
+                if resolved {
+                    self.set_alert(None);
+                }
                 let pending = {
-                    self.settle(report, seq);
                     {
                         let mut m = self.m.borrow_mut();
                         if let Some(c) = m.sent.remove(&(report, seq)) {
@@ -809,25 +880,15 @@ impl App {
                     }
                     restored
                 };
-                let what = match report {
-                    REPORT_DPI => "DPI and sensor settings",
-                    REPORT_POWER => "power settings",
-                    REPORT_POLLING => "polling settings",
-                    _ => "settings",
-                };
-                let msg = if restored {
+                if restored {
                     self.save_config();
                     self.load_section(report);
-                    format!(
-                        "The mouse rejected the {what} (report 0x{report:02x}, status {status}). Restored the last accepted ones."
-                    )
-                } else {
-                    format!(
-                        "The mouse rejected the {what} (report 0x{report:02x}, status {status}). The last accepted ones are unknown, so the values were kept."
-                    )
-                };
-                self.set_note(&msg);
-                self.toast(&msg);
+                }
+                self.set_alert(Some(Alert::Rejected {
+                    report,
+                    status,
+                    restored,
+                }));
             }
         }
         self.refresh();
