@@ -49,6 +49,19 @@ pub fn summary(link: Option<Link>, awake: bool, percent: Option<u8>) -> String {
     format!("X3 · {detail}")
 }
 
+/// Status line under the window title. Over the receiver, an unanswered write
+/// asks to move the mouse until every queued write settles or the link changes.
+pub fn subtitle(note: Option<&str>, link: Option<Link>, waiting: bool, has_pending: bool) -> &str {
+    if waiting && link == Some(Link::Receiver) && has_pending {
+        return "Move the mouse to apply";
+    }
+    match (note, link) {
+        (Some(note), _) => note,
+        (None, None) => "Not connected",
+        (None, Some(_)) => "Connected",
+    }
+}
+
 pub fn is_low(percent: Option<u8>, threshold: u8) -> bool {
     percent.is_some_and(|p| p < threshold)
 }
@@ -132,5 +145,34 @@ mod tests {
         assert!(!a.should_notify(10, 15, true));
         assert!(!a.should_notify(20, 15, true));
         assert!(a.should_notify(10, 15, true));
+    }
+
+    #[test]
+    fn subtitle_asks_to_move_mouse_only_when_waiting_on_receiver() {
+        let wait = "Waiting for the mouse. Changes go out when it wakes.";
+        assert_eq!(
+            subtitle(Some(wait), Some(Link::Receiver), true, true),
+            "Move the mouse to apply"
+        );
+        assert_eq!(
+            subtitle(Some("Sending…"), Some(Link::Receiver), true, true),
+            "Move the mouse to apply"
+        );
+        // Never shown on the cable, when disconnected, when not waiting, or with nothing pending.
+        assert_eq!(subtitle(Some(wait), Some(Link::Cable), true, true), wait);
+        assert_eq!(subtitle(Some(wait), None, true, true), wait);
+        assert_eq!(
+            subtitle(Some("Sending…"), Some(Link::Receiver), false, true),
+            "Sending…"
+        );
+        assert_eq!(
+            subtitle(Some("Saved to mouse"), Some(Link::Receiver), true, false),
+            "Saved to mouse"
+        );
+        assert_eq!(subtitle(None, None, false, false), "Not connected");
+        assert_eq!(
+            subtitle(None, Some(Link::Receiver), false, false),
+            "Connected"
+        );
     }
 }
