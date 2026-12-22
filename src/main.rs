@@ -59,18 +59,16 @@ struct Model {
     tray_snapshot: Option<tray::Snapshot>,
     /// Sequence number of the newest write per report id.
     latest_write: BTreeMap<u8, u64>,
-    /// Config as it was when each unsettled write was sent, by report id and seq.
-    sent: BTreeMap<(u8, u64), Config>,
-    /// Config as of the last write the mouse accepted, per report id. Missing
-    /// for a report whose write from an earlier run is still unconfirmed.
-    accepted: BTreeMap<u8, Config>,
+    /// Exact bytes of each unsettled write, by report id and seq.
+    sent: BTreeMap<(u8, u64), Vec<u8>>,
     next_seq: u64,
     alert: LowBatteryAlert,
     /// The newest write was refused; a later confirmation must not hide that.
     rejected: bool,
     /// Active problems shown above the column until resolved or dismissed.
     problems: Alerts,
-    /// Stage the mouse reported after its stage button was pressed; cleared
+    /// Stage the mouse reported after its stage button was pressed. Empty
+    /// unless the stages shown are the ones the mouse last accepted; cleared
     /// while a DPI write is pending, when a DPI write is sent or confirmed,
     /// or when the mouse disconnects.
     hw_stage: Option<usize>,
@@ -127,11 +125,15 @@ impl App {
         });
         let reordered = config.sanitize();
         let mut state: State = config::load(&config::state_path()).unwrap_or_default();
-        // Anything else was not written by this app and must not reach the mouse.
+        // Anything else was not written by this app and must not reach the mouse
+        // or the settings.
         for (id, slot) in [
             (REPORT_DPI, &mut state.pending_dpi),
             (REPORT_POWER, &mut state.pending_power),
             (REPORT_POLLING, &mut state.pending_polling),
+            (REPORT_DPI, &mut state.accepted_dpi),
+            (REPORT_POWER, &mut state.accepted_power),
+            (REPORT_POLLING, &mut state.accepted_polling),
         ] {
             if slot
                 .as_ref()
@@ -140,20 +142,10 @@ impl App {
                 *slot = None;
             }
         }
-        // The sorted DPI write sent below replaces any unconfirmed one, and no DPI
-        // settings count as accepted until the mouse confirms it.
+        // The sorted DPI write sent below replaces any unconfirmed one.
         if reordered {
             state.pending_dpi = None;
         }
-        let accepted = [
-            (REPORT_DPI, &state.pending_dpi),
-            (REPORT_POWER, &state.pending_power),
-            (REPORT_POLLING, &state.pending_polling),
-        ]
-        .into_iter()
-        .filter(|&(id, slot)| slot.is_none() && !(reordered && id == REPORT_DPI))
-        .map(|(id, _)| (id, config.clone()))
-        .collect();
         let alert = LowBatteryAlert::new(state.low_alert_fired);
 
         let (commands, command_rx) = mpsc::channel();
@@ -180,7 +172,6 @@ impl App {
                 tray_snapshot: None,
                 latest_write: BTreeMap::new(),
                 sent: BTreeMap::new(),
-                accepted,
                 next_seq: 0,
                 alert,
                 rejected: false,
@@ -640,10 +631,7 @@ impl App {
 
     /// Records `report` as pending (so a restart replays it) and queues it.
     fn send_report(&self, report: Vec<u8>) {
-        // Taken from the report, not the config: a write replayed from an
-        // earlier run carries what was sent then, even if the file changed since.
-        let mut snapshot = self.m.borrow().config.clone();
-        if !snapshot.apply_report(&report) {
+        if protocol::decode(&report).is_none() {
             self.toast("Not sent: malformed report");
             return;
         }
@@ -653,9 +641,9 @@ impl App {
             m.next_seq += 1;
             let seq = m.next_seq;
             m.latest_write.insert(report[0], seq);
-            m.sent.insert((report[0], seq), snapshot);
-            if let Some(slot) = pending_slot(&mut m.state, report[0]) {
-                *slot = Some(report.clone());
+            m.sent.insert((report[0], seq), report.clone());
+            if let Some((pending, _)) = write_slots(&mut m.state, report[0]) {
+                *pending = Some(report.clone());
             }
             seq
         };
@@ -718,20 +706,27 @@ impl App {
         self.refresh();
     }
 
-    /// Clears the pending copy if `seq` is the newest write of `report`.
-    /// Returns whether it was.
-    fn settle(&self, report: u8, seq: u64) -> bool {
+    /// Records the mouse's answer to write `seq` of `report`: accepted bytes are
+    /// kept for a later restore, and the pending copy goes if this was the
+    /// newest write. Returns whether it was.
+    fn settle(&self, report: u8, seq: u64, accepted: bool) -> bool {
         let newest = {
-            let mut m = self.m.borrow_mut();
+            let m = &mut *self.m.borrow_mut();
+            let bytes = m.sent.remove(&(report, seq));
+            // Older writes of this report were replaced in the queue and never sent.
+            m.sent.retain(|&(r, s), _| r != report || s > seq);
             let newest = m.latest_write.get(&report) == Some(&seq);
-            if newest && let Some(slot) = pending_slot(&mut m.state, report) {
-                *slot = None;
+            if let Some((pending, last_accepted)) = write_slots(&mut m.state, report) {
+                if accepted && bytes.is_some() {
+                    *last_accepted = bytes;
+                }
+                if newest {
+                    *pending = None;
+                }
             }
             newest
         };
-        if newest {
-            self.save_state();
-        }
+        self.save_state();
         newest
     }
 
@@ -847,7 +842,8 @@ impl App {
                 let color = {
                     let mut m = self.m.borrow_mut();
                     let pending_dpi = m.dpi_timer.is_some() || m.state.pending_dpi.is_some();
-                    m.hw_stage = (!pending_dpi && i < m.config.dpi.stages.len()).then_some(i);
+                    let known = !pending_dpi && m.state.accepted_stages(&m.config.dpi.stages);
+                    m.hw_stage = (known && i < m.config.dpi.stages.len()).then_some(i);
                     m.config.app.stage_colors[i]
                 };
                 self.show_tags();
@@ -864,31 +860,23 @@ impl App {
                     self.show_tags();
                     self.ui.light(light, false);
                 }
-                let alert_changed = if self.settle(report, seq) {
+                self.settle(report, seq, true);
+                // Any accepted write is newer than the refusal shown, even if
+                // another one is already queued behind it.
+                let cleared = {
                     let mut m = self.m.borrow_mut();
-                    if let Some(cleared) = m.problems.accept(report) {
-                        if m.note.as_deref() == Some(cleared.title().as_str()) {
-                            m.note = m.problems.current().map(|a| a.title());
-                        }
-                        true
-                    } else {
-                        false
+                    let cleared = m.problems.accept(report);
+                    if let Some(a) = cleared
+                        && m.note.as_deref() == Some(a.title().as_str())
+                    {
+                        m.note = m.problems.current().map(|a| a.title());
                     }
-                } else {
-                    false
+                    cleared.is_some()
                 };
-                if alert_changed {
+                if cleared {
                     self.sync_alert();
                 }
                 let (pending, current_alert) = {
-                    {
-                        let mut m = self.m.borrow_mut();
-                        if let Some(c) = m.sent.remove(&(report, seq)) {
-                            m.accepted.insert(report, c);
-                        }
-                        // Older writes of this report were replaced in the queue and never sent.
-                        m.sent.retain(|&(r, s), _| r != report || s > seq);
-                    }
                     let m = self.m.borrow();
                     let s = &m.state;
                     let pending = m.rejected
@@ -912,28 +900,19 @@ impl App {
                 seq,
                 status,
             } => {
-                self.m
-                    .borrow_mut()
-                    .sent
-                    .retain(|&(r, s), _| r != report || s > seq);
-                if !self.settle(report, seq) {
+                // A DPI edit still in its send delay is newer than this write, like
+                // one already queued. Restoring now would overwrite it; its own
+                // write follows and the mouse's answer to that one counts.
+                let newer_edit = report == REPORT_DPI && self.m.borrow().dpi_timer.is_some();
+                if !self.settle(report, seq, false) || newer_edit {
                     return;
                 }
                 let restored = {
                     let m = &mut *self.m.borrow_mut();
                     m.rejected = true;
-                    let restored = m
-                        .accepted
-                        .get(&report)
-                        .is_some_and(|a| m.config.restore_section(a, report));
-                    // A pending DPI edit would resend the restored values and hide this rejection.
-                    if restored
-                        && report == REPORT_DPI
-                        && let Some(id) = m.dpi_timer.take()
-                    {
-                        id.remove();
-                    }
-                    restored
+                    write_slots(&mut m.state, report)
+                        .and_then(|(_, accepted)| accepted.as_deref())
+                        .is_some_and(|bytes| m.config.apply_report(bytes))
                 };
                 if restored {
                     self.save_config();
@@ -1146,11 +1125,14 @@ impl App {
     }
 }
 
-fn pending_slot(state: &mut State, report: u8) -> Option<&mut Option<Vec<u8>>> {
+type ReportSlot<'a> = &'a mut Option<Vec<u8>>;
+
+/// The pending and last accepted bytes of one report.
+fn write_slots(state: &mut State, report: u8) -> Option<(ReportSlot<'_>, ReportSlot<'_>)> {
     match report {
-        REPORT_DPI => Some(&mut state.pending_dpi),
-        REPORT_POWER => Some(&mut state.pending_power),
-        REPORT_POLLING => Some(&mut state.pending_polling),
+        REPORT_DPI => Some((&mut state.pending_dpi, &mut state.accepted_dpi)),
+        REPORT_POWER => Some((&mut state.pending_power, &mut state.accepted_power)),
+        REPORT_POLLING => Some((&mut state.pending_polling, &mut state.accepted_polling)),
         _ => None,
     }
 }

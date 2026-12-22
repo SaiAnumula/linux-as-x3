@@ -9,8 +9,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::protocol::{
     self, DEBOUNCE_MS_MAX, DEBOUNCE_MS_MIN, DPI_MAX, DPI_MIN, DPI_SLOTS, DPI_STEP, Dpi,
-    POLLING_RATES, Polling, Power, REPORT_DPI, REPORT_POLLING, REPORT_POWER, SLEEP_MAX_MINUTES,
-    SLEEP_MIN_MINUTES, Sensor, Settings,
+    POLLING_RATES, Polling, Power, SLEEP_MAX_MINUTES, SLEEP_MIN_MINUTES, Sensor, Settings,
 };
 
 /// Default color of each DPI stage, shown on the preview's sensor light.
@@ -55,6 +54,11 @@ pub struct State {
     pub pending_dpi: Option<Vec<u8>>,
     pub pending_power: Option<Vec<u8>>,
     pub pending_polling: Option<Vec<u8>>,
+    /// Exact reports the mouse last accepted. Missing until it accepts one,
+    /// including in files from before these were kept.
+    pub accepted_dpi: Option<Vec<u8>>,
+    pub accepted_power: Option<Vec<u8>>,
+    pub accepted_polling: Option<Vec<u8>>,
     /// The low-battery notification already fired for the current drop.
     pub low_alert_fired: bool,
 }
@@ -71,24 +75,18 @@ pub enum Accent {
     Ice,
 }
 
-impl Config {
-    /// Copies from `from` the settings that report `report` carries (the DPI
-    /// report also carries the sensor switches). Returns false for other ids.
-    pub fn restore_section(&mut self, from: &Config, report: u8) -> bool {
-        match report {
-            REPORT_DPI => {
-                self.dpi = from.dpi.clone();
-                self.sensor = from.sensor;
-            }
-            REPORT_POWER => self.power = from.power,
-            REPORT_POLLING => self.polling = from.polling,
-            _ => return false,
-        }
-        true
+impl State {
+    /// Whether the DPI table the mouse last accepted has exactly these stages.
+    pub fn accepted_stages(&self, stages: &[u16]) -> bool {
+        let accepted = self.accepted_dpi.as_deref().and_then(protocol::decode);
+        matches!(accepted, Some(Settings::Dpi(dpi, _)) if dpi.stages == stages)
     }
+}
 
-    /// Overwrites the settings `report` carries with its contents. Returns
-    /// whether the report could be read.
+impl Config {
+    /// Overwrites the settings `report` carries with its contents (the DPI
+    /// report also carries the sensor switches). Returns whether the report
+    /// could be read.
     pub fn apply_report(&mut self, report: &[u8]) -> bool {
         match protocol::decode(report) {
             Some(Settings::Dpi(dpi, sensor)) => {
@@ -261,7 +259,7 @@ mod tests {
     }
 
     #[test]
-    fn pending_reports_survive_a_restart_byte_for_byte() {
+    fn unconfirmed_and_accepted_reports_survive_a_restart_byte_for_byte() {
         let path = std::env::temp_dir().join(format!("x3-state-{}.toml", std::process::id()));
         let st = State {
             battery_percent: Some(70),
@@ -269,6 +267,9 @@ mod tests {
             pending_dpi: Some(vec![0x04, 0x38, 0x01, 0xff]),
             pending_power: None,
             pending_polling: Some(vec![0x06, 0x09, 0x01, 0x02, 0xfd, 0, 0, 0, 0]),
+            accepted_dpi: Some(vec![0x04, 0x38, 0x01, 0xfe]),
+            accepted_power: Some(vec![0x05, 0x0f, 0x01]),
+            accepted_polling: None,
             low_alert_fired: true,
         };
         save(&path, &st).unwrap();
@@ -291,6 +292,10 @@ mod tests {
         assert_eq!(old.app.accent, Accent::Purple);
         assert!(old.app.hover_pan);
         assert_eq!(old.app.stage_colors, STAGE_COLORS);
+        // State files from before accepted reports were kept.
+        let old: State = toml::from_str("battery_percent = 70\npending_power = [5]").unwrap();
+        assert_eq!(old.pending_power, Some(vec![5]));
+        assert!(!old.accepted_stages(&Dpi::default().stages));
     }
 
     #[test]
@@ -378,9 +383,10 @@ mod tests {
     }
 
     #[test]
-    fn restore_section_copies_only_that_reports_settings() {
+    fn apply_report_changes_only_that_reports_settings() {
         let mut accepted = Config::default();
         accepted.dpi.stages = vec![800];
+        accepted.dpi.active = 0;
         accepted.sensor.angle_snap = true;
         accepted.power.debounce_ms = 8;
         accepted.polling.hz = 500;
@@ -388,38 +394,40 @@ mod tests {
         let current = Config::default();
         let cases = [
             (
-                REPORT_DPI,
-                Some(Config {
+                protocol::dpi_report(&accepted.dpi, &accepted.sensor)
+                    .unwrap()
+                    .to_vec(),
+                Config {
                     dpi: accepted.dpi.clone(),
                     sensor: accepted.sensor,
                     ..current.clone()
-                }),
+                },
             ),
             (
-                REPORT_POWER,
-                Some(Config {
+                protocol::power_report(&accepted.power).unwrap().to_vec(),
+                Config {
                     power: accepted.power,
                     ..current.clone()
-                }),
+                },
             ),
             (
-                REPORT_POLLING,
-                Some(Config {
+                protocol::polling_report(&accepted.polling)
+                    .unwrap()
+                    .to_vec(),
+                Config {
                     polling: accepted.polling,
                     ..current.clone()
-                }),
+                },
             ),
-            (0x07, None),
         ];
         for (report, want) in cases {
             let mut c = current.clone();
-            assert_eq!(c.restore_section(&accepted, report), want.is_some());
-            assert_eq!(
-                c,
-                want.unwrap_or_else(|| current.clone()),
-                "report {report:#04x}"
-            );
+            assert!(c.apply_report(&report));
+            assert_eq!(c, want, "report {:#04x}", report[0]);
         }
+        let mut c = current.clone();
+        assert!(!c.apply_report(&[0x07]));
+        assert_eq!(c, current);
     }
 
     #[test]
