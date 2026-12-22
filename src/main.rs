@@ -833,6 +833,7 @@ impl App {
                 let light = {
                     let mut m = self.m.borrow_mut();
                     m.link = None;
+                    m.unavailable = None;
                     m.awake = false;
                     m.hw_stage = None;
                     m.config.app.stage_colors[m.config.dpi.active]

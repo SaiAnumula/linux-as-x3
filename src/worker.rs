@@ -19,6 +19,8 @@ pub struct Write {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Update {
     Connected(Link),
+    /// No mouse is attached: the connection dropped, or a device that could not
+    /// be opened is gone.
     Disconnected,
     /// The config interface exists but cannot be opened (usually permissions).
     Unavailable(String),
@@ -215,6 +217,16 @@ fn open_message(e: &io::Error) -> String {
     }
 }
 
+/// What to report after a scan that opened nothing, given the last reported
+/// open error. A repeated result reports nothing.
+fn failed_scan_update(reported: &mut Option<String>, error: Option<String>) -> Option<Update> {
+    if *reported == error {
+        return None;
+    }
+    reported.clone_from(&error);
+    Some(error.map_or(Update::Disconnected, Update::Unavailable))
+}
+
 /// Runs until `commands` closes.
 pub fn run(commands: Receiver<Write>, updates: async_channel::Sender<Update>) {
     let emit = |u: Update| {
@@ -285,11 +297,10 @@ pub fn run(commands: Receiver<Write>, updates: async_channel::Sender<Update>) {
                     Err(e) => error = Some(open_message(&e)),
                 }
             }
-            if let Some(msg) = error.filter(|_| dev.is_none())
-                && unavailable.as_ref() != Some(&msg)
+            if dev.is_none()
+                && let Some(u) = failed_scan_update(&mut unavailable, error)
             {
-                emit(Update::Unavailable(msg.clone()));
-                unavailable = Some(msg);
+                emit(u);
             }
         }
 
@@ -425,6 +436,24 @@ mod tests {
         let outcome = deliver(&mut t, &[0x04], |_| {}).unwrap();
         assert_eq!(outcome, Outcome::NoAck);
         assert_eq!(t.written, [PREAMBLE.to_vec()]);
+    }
+
+    #[test]
+    fn open_error_is_reported_once_and_withdrawn_when_the_device_goes_away() {
+        let mut reported = None;
+        let unavailable = |msg: &str| Some(Update::Unavailable(msg.into()));
+        for (error, want) in [
+            (None, None),
+            (Some("denied"), unavailable("denied")),
+            (Some("denied"), None),
+            (Some("busy"), unavailable("busy")),
+            (None, Some(Update::Disconnected)),
+            (None, None),
+            (Some("busy"), unavailable("busy")),
+        ] {
+            let got = failed_scan_update(&mut reported, error.map(String::from));
+            assert_eq!(got, want, "after {error:?}");
+        }
     }
 
     #[test]
