@@ -211,9 +211,10 @@ fn shows_life(e: &Event) -> bool {
 
 fn open_message(e: &io::Error) -> String {
     if e.kind() == io::ErrorKind::PermissionDenied {
-        "No permission to open the mouse. Install the udev rule and replug the receiver.".into()
+        "No permission. Install the udev rule from the README, then replug the receiver or cable."
+            .into()
     } else {
-        format!("Cannot open the mouse: {e}")
+        e.to_string()
     }
 }
 

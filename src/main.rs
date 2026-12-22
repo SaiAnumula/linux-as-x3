@@ -698,12 +698,24 @@ impl App {
     }
 
     fn sync_alert(&self) {
-        let alert = self.m.borrow().problems.current();
+        let (alert, unavailable) = {
+            let m = self.m.borrow();
+            (m.problems.current(), m.unavailable.clone())
+        };
         let v = &self.ui.alert;
-        if let Some(a) = alert {
+        // An unopened mouse outranks old rejections but not a dead device thread.
+        let unavailable = unavailable.filter(|_| alert != Some(Alert::Stopped));
+        if let Some(message) = &unavailable {
+            v.title.set_label("Can't open the mouse");
+            v.body.set_label(message);
+            v.detail.set_visible(false);
+            v.dismiss.set_visible(false);
+            v.frame.set_css_classes(&["alert", "warning"]);
+        } else if let Some(a) = alert {
             v.title.set_label(&a.title());
             v.body.set_label(a.body());
             v.detail.set_label(&a.detail());
+            v.detail.set_visible(true);
             v.dismiss.set_visible(a.dismissible());
             v.frame.set_css_classes(&[
                 "alert",
@@ -714,7 +726,8 @@ impl App {
                 },
             ]);
         }
-        v.revealer.set_reveal_child(alert.is_some());
+        v.revealer
+            .set_reveal_child(unavailable.is_some() || alert.is_some());
         self.refresh();
     }
 
@@ -824,10 +837,13 @@ impl App {
     fn on_update(&self, u: Update) {
         match u {
             Update::Connected(link) => {
-                let mut m = self.m.borrow_mut();
-                m.link = Some(link);
-                m.unavailable = None;
-                m.awake = link == Link::Cable;
+                {
+                    let mut m = self.m.borrow_mut();
+                    m.link = Some(link);
+                    m.unavailable = None;
+                    m.awake = link == Link::Cable;
+                }
+                self.sync_alert();
             }
             Update::Disconnected => {
                 let light = {
@@ -840,8 +856,12 @@ impl App {
                 };
                 self.show_tags();
                 self.ui.light(light, false);
+                self.sync_alert();
             }
-            Update::Unavailable(msg) => self.m.borrow_mut().unavailable = Some(msg),
+            Update::Unavailable(msg) => {
+                self.m.borrow_mut().unavailable = Some(msg);
+                self.sync_alert();
+            }
             Update::Battery { percent, awake } => self.on_battery(percent, awake),
             Update::DpiStage(n) => {
                 let i = usize::from(n.saturating_sub(1)).min(DPI_SLOTS - 1);
