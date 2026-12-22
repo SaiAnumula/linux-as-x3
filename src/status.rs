@@ -1,7 +1,8 @@
-//! Text and decisions shared by the window and the tray, kept free of GTK.
+//! Text and decisions shared by the window, the tray and `x3 status`, kept free of GTK.
 
 use std::collections::BTreeMap;
 
+use crate::config::{Config, State};
 use crate::device::Link;
 use crate::protocol::{REPORT_DPI, REPORT_POLLING, REPORT_POWER};
 
@@ -24,6 +25,22 @@ pub fn battery_line(percent: Option<u8>, at: Option<u64>, now: u64) -> String {
         (Some(p), None) => format!("{p}%"),
         (None, _) => "Unknown".into(),
     }
+}
+
+/// The `x3 status --json` object. `config` is `None` when no settings were ever
+/// saved, so defaults are not passed off as the mouse's settings.
+pub fn json(config: Option<&Config>, state: &State) -> String {
+    fn number(value: Option<impl ToString>) -> String {
+        value.map_or_else(|| "null".into(), |v| v.to_string())
+    }
+    format!(
+        r#"{{"battery_percent":{},"battery_at":{},"start_dpi":{},"start_stage":{},"polling_hz":{}}}"#,
+        number(state.battery_percent),
+        number(state.battery_at),
+        number(config.map(|c| c.dpi.stages[c.dpi.active])),
+        number(config.map(|c| c.dpi.active + 1)),
+        number(config.map(|c| c.polling.hz)),
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -208,6 +225,23 @@ mod tests {
             "70% · 12 min ago"
         );
         assert_eq!(battery_line(None, None, 0), "Unknown");
+    }
+
+    #[test]
+    fn json_reports_saved_values_and_null_for_unknown_ones() {
+        assert_eq!(
+            json(None, &State::default()),
+            r#"{"battery_percent":null,"battery_at":null,"start_dpi":null,"start_stage":null,"polling_hz":null}"#
+        );
+        let state = State {
+            battery_percent: Some(70),
+            battery_at: Some(1_797_000_000),
+            ..State::default()
+        };
+        assert_eq!(
+            json(Some(&Config::default()), &state),
+            r#"{"battery_percent":70,"battery_at":1797000000,"start_dpi":800,"start_stage":2,"polling_hz":1000}"#
+        );
     }
 
     #[test]

@@ -3,6 +3,7 @@ mod ui;
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+use std::io::{self, Write as _};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::sync::mpsc;
@@ -1155,8 +1156,40 @@ fn pending_slot(state: &mut State, report: u8) -> Option<&mut Option<Vec<u8>>> {
     }
 }
 
+/// Prints the saved settings and last battery reading as JSON.
+fn print_status() -> io::Result<()> {
+    let explain = |what: &str, e: io::Error| io::Error::new(e.kind(), format!("{what}: {e}"));
+    let mut config: Option<Config> = config::load(&config::config_path())
+        .map_err(|e| explain("could not read saved settings", e))?;
+    if let Some(c) = &mut config {
+        c.sanitize();
+    }
+    let state: State = config::load(&config::state_path())
+        .map_err(|e| explain("could not read saved state", e))?;
+    writeln!(io::stdout(), "{}", status::json(config.as_ref(), &state))
+}
+
+/// Handles `x3 status`, given the arguments after `status`.
+fn status_command(args: &[String]) -> glib::ExitCode {
+    if args != ["--json"] {
+        eprintln!("Usage: x3 status --json");
+        return glib::ExitCode::from(2);
+    }
+    match print_status() {
+        Ok(()) => glib::ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("x3: {e}");
+            glib::ExitCode::FAILURE
+        }
+    }
+}
+
 fn main() -> glib::ExitCode {
-    let background = std::env::args().skip(1).any(|a| a == "--background");
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(("status", rest)) = args.split_first().map(|(a, r)| (a.as_str(), r)) {
+        return status_command(rest);
+    }
+    let background = args.iter().any(|a| a == "--background");
     let app = adw::Application::builder().application_id(APP_ID).build();
     let instance: RefCell<Option<Rc<App>>> = RefCell::default();
     app.connect_activate(move |app| {

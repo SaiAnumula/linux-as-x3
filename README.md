@@ -57,6 +57,31 @@ systemctl --user disable --now x3.service
 
 When the tray is off, `--background` opens the window as usual.
 
+### Waybar and scripts
+
+`x3 status --json` prints the saved settings and the last battery reading, then exits. It only reads x3's two files, so it works without a display and doesn't contact the mouse.
+
+```sh
+$ x3 status --json
+{"battery_percent":70,"battery_at":1797000000,"start_dpi":800,"start_stage":2,"polling_hz":1000}
+```
+
+- `battery_at` is when the mouse reported that level, in Unix seconds. The battery values update only while x3 is running, and the file can be up to a minute behind the window.
+- `start_dpi` and `start_stage` (counted from 1) are the stage marked **Start** in the window. x3 doesn't save the stage you pick with the button on the mouse.
+- The DPI and polling values are x3's saved settings. The mouse may not have confirmed them yet.
+- Values x3 has never saved are `null`. If a file can't be read, the command prints an error and exits with code 1, and leaves the file as it was.
+
+This Waybar module needs `jq`. It shows the battery level, with the time of the reading in the tooltip. Add `"custom/x3"` to one of your module lists too.
+
+```jsonc
+"custom/x3": {
+    "exec": "~/.cargo/bin/x3 status --json | jq -c 'select(.battery_percent and .battery_at) | {text: \"\\(.battery_percent)%\", tooltip: (.battery_at | strflocaltime(\"Read %F %H:%M\")), percentage: .battery_percent}'",
+    "return-type": "json",
+    "interval": 60,
+    "format": "X3 {text}"
+}
+```
+
 ## Uninstall
 
 ```sh

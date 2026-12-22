@@ -256,8 +256,13 @@ mod tests {
         c.app.stage_colors[2] = 0x123456;
         save(&path, &c).unwrap();
         let back: Config = load(&path).unwrap();
+        // `x3 status` loads an `Option` to tell a missing file from a saved one.
+        let present: Option<Config> = load(&path).unwrap();
         fs::remove_file(&path).unwrap();
+        let missing: Option<Config> = load(&path).unwrap();
         assert_eq!(back, c);
+        assert_eq!(present, Some(c));
+        assert_eq!(missing, None);
     }
 
     #[test]

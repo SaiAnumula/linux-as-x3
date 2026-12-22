@@ -31,6 +31,10 @@ The icon is `x3-mouse`, or the red `x3-mouse-low` when the battery is below the 
 
 Left-clicking the icon opens the window. The right-click menu has a disabled `Battery: …` line, **Open settings** and **Quit**. While the tray is on, closing the window hides it.
 
+## Command line
+
+`x3 status --json` prints one JSON line from the two files below and exits before GTK starts (`src/main.rs`, `status::json`). Any other `status` arguments print a usage line and exit with code 2.
+
 ## Files
 
 - Settings live in `~/.config/x3/config.toml`, or under `$XDG_CONFIG_HOME` when it is set to an absolute path. `[polling] hz` is 125, 250, 500 or 1000 (default 1000); any other value falls back to 1000. In `[app]`, `accent` accepts `purple` (default), `cyan`, `coral`, `emerald`, `amber` or `ice`. Older files use purple. `hover_pan` (default `true`) and `stage_colors` (eight `0xRRGGBB` integers) are optional; older files get the defaults, and a leftover `dpi_step` is ignored.
