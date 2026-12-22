@@ -17,7 +17,7 @@ use x3::protocol::{
     self, DEBOUNCE_MS_MIN, DPI_MAX, DPI_SLOTS, POLLING_RATES, Polling, Power, REPORT_DPI,
     REPORT_POLLING, REPORT_POWER, Sensor,
 };
-use x3::status::{self, AWAKE_TIMEOUT_SECS, Alert, LowBatteryAlert, Presence};
+use x3::status::{self, AWAKE_TIMEOUT_SECS, Alert, Alerts, LowBatteryAlert, Presence};
 use x3::worker::{self, Update, Write};
 
 use ui::Ui;
@@ -68,10 +68,11 @@ struct Model {
     alert: LowBatteryAlert,
     /// The newest write was refused; a later confirmation must not hide that.
     rejected: bool,
-    /// Shown above the column until resolved or dismissed.
-    problem: Option<Alert>,
-    /// Stage the mouse reported after its stage button was pressed; unknown
-    /// again once the stages change.
+    /// Active problems shown above the column until resolved or dismissed.
+    problems: Alerts,
+    /// Stage the mouse reported after its stage button was pressed; cleared
+    /// while a DPI write is pending, when a DPI write is sent or confirmed,
+    /// or when the mouse disconnects.
     hw_stage: Option<usize>,
     /// The config file was unreadable and could not be moved aside, so saving
     /// would destroy it.
@@ -183,7 +184,7 @@ impl App {
                 next_seq: 0,
                 alert,
                 rejected: false,
-                problem: None,
+                problems: Alerts::default(),
                 hw_stage: None,
                 config_locked,
                 dpi_timer: None,
@@ -322,7 +323,7 @@ impl App {
         ui.add.connect_clicked(weak(self, |a, _| a.add_stage()));
         ui.alert
             .dismiss
-            .connect_clicked(weak(self, |a, _| a.set_alert(None)));
+            .connect_clicked(weak(self, |a, _| a.dismiss_alert()));
         for &(color, ref b) in &ui.palette {
             b.connect_clicked(weak(self, move |a, _| a.set_stage_color(color)));
         }
@@ -446,31 +447,42 @@ impl App {
     // ----------------------------------------------------------------- DPI stages
 
     fn rebuild_dpi(&self) {
-        let m = &self.m.borrow();
-        let c = &m.config;
-        let dpi = &c.dpi;
-        let ui = &self.ui;
         self.loading.set(true);
-        for (i, stage) in ui.stages.iter().enumerate() {
-            stage.row.set_visible(i < dpi.stages.len());
-            stage.remove.set_visible(dpi.stages.len() > 1);
-            stage.start.set_visible(i == dpi.active);
-            stage.live.set_visible(m.hw_stage == Some(i));
-            if let Some(value) = dpi.stages.get(i) {
-                let text = value.to_string();
-                if stage.entry.text() != text {
-                    stage.entry.set_text(&text);
+        let light = {
+            let m = self.m.borrow();
+            let c = &m.config;
+            let dpi = &c.dpi;
+            let ui = &self.ui;
+            for (i, stage) in ui.stages.iter().enumerate() {
+                stage.row.set_visible(i < dpi.stages.len());
+                stage.remove.set_visible(dpi.stages.len() > 1);
+                if let Some(value) = dpi.stages.get(i) {
+                    let text = value.to_string();
+                    if stage.entry.text() != text {
+                        stage.entry.set_text(&text);
+                    }
+                }
+                if i == dpi.active {
+                    stage.row.add_css_class("selected");
+                } else {
+                    stage.row.remove_css_class("selected");
                 }
             }
-            if i == dpi.active {
-                stage.row.add_css_class("selected");
-            } else {
-                stage.row.remove_css_class("selected");
-            }
-        }
-        ui.add.set_visible(dpi.stages.len() < DPI_SLOTS);
-        ui.light(c.app.stage_colors[dpi.active], false);
+            ui.add.set_visible(dpi.stages.len() < DPI_SLOTS);
+            c.app.stage_colors[dpi.active]
+        };
+        self.show_tags();
+        self.ui.light(light, false);
         self.loading.set(false);
+    }
+
+    fn show_tags(&self) {
+        let m = self.m.borrow();
+        let active = m.config.dpi.active;
+        for (i, stage) in self.ui.stages.iter().enumerate() {
+            stage.start.set_visible(i == active);
+            stage.live.set_visible(m.hw_stage == Some(i));
+        }
     }
 
     fn select_stage(self: &Rc<Self>, i: usize) {
@@ -593,7 +605,12 @@ impl App {
     fn send_dpi(&self) {
         // The report carries the starting stage, so the mouse may leave the one it reported.
         if self.m.borrow_mut().hw_stage.take().is_some() {
-            self.rebuild_dpi();
+            let light = {
+                let c = &self.m.borrow().config;
+                c.app.stage_colors[c.dpi.active]
+            };
+            self.show_tags();
+            self.ui.light(light, false);
         }
         let report = {
             let c = &self.m.borrow().config;
@@ -651,22 +668,37 @@ impl App {
     }
 
     fn device_stopped(&self) {
-        self.set_alert(Some(Alert::Stopped));
+        let reset_light = {
+            let mut m = self.m.borrow_mut();
+            m.link = None;
+            m.awake = false;
+            let had_stage = m.hw_stage.take().is_some();
+            m.problems.stop();
+            m.note = Some(Alert::Stopped.title());
+            had_stage.then(|| m.config.app.stage_colors[m.config.dpi.active])
+        };
+        if let Some(light) = reset_light {
+            self.show_tags();
+            self.ui.light(light, false);
+        }
+        self.sync_alert();
     }
 
-    /// A stopped device thread outranks anything else and cannot be dismissed.
-    fn set_alert(&self, alert: Option<Alert>) {
-        let alert = {
+    fn dismiss_alert(&self) {
+        {
             let mut m = self.m.borrow_mut();
-            if m.problem == Some(Alert::Stopped) {
+            let Some(dismissed) = m.problems.dismiss() else {
                 return;
+            };
+            if m.note.as_deref() == Some(dismissed.title().as_str()) {
+                m.note = m.problems.current().map(|a| a.title());
             }
-            m.problem = alert;
-            if let Some(a) = alert {
-                m.note = Some(a.title());
-            }
-            alert
-        };
+        }
+        self.sync_alert();
+    }
+
+    fn sync_alert(&self) {
+        let alert = self.m.borrow().problems.current();
         let v = &self.ui.alert;
         if let Some(a) = alert {
             v.title.set_label(&a.title());
@@ -798,13 +830,15 @@ impl App {
                 m.awake = link == Link::Cable;
             }
             Update::Disconnected => {
-                {
+                let light = {
                     let mut m = self.m.borrow_mut();
                     m.link = None;
                     m.awake = false;
                     m.hw_stage = None;
-                }
-                self.rebuild_dpi();
+                    m.config.app.stage_colors[m.config.dpi.active]
+                };
+                self.show_tags();
+                self.ui.light(light, false);
             }
             Update::Unavailable(msg) => self.m.borrow_mut().unavailable = Some(msg),
             Update::Battery { percent, awake } => self.on_battery(percent, awake),
@@ -812,24 +846,41 @@ impl App {
                 let i = usize::from(n.saturating_sub(1)).min(DPI_SLOTS - 1);
                 let color = {
                     let mut m = self.m.borrow_mut();
-                    m.hw_stage = (i < m.config.dpi.stages.len()).then_some(i);
+                    let pending_dpi = m.dpi_timer.is_some() || m.state.pending_dpi.is_some();
+                    m.hw_stage = (!pending_dpi && i < m.config.dpi.stages.len()).then_some(i);
                     m.config.app.stage_colors[i]
                 };
-                self.rebuild_dpi();
+                self.show_tags();
                 self.ui.light(color, true);
                 self.seen();
             }
             Update::Saved { report, seq } => {
                 self.seen();
-                let resolved = self.settle(report, seq)
-                    && matches!(
-                        self.m.borrow().problem,
-                        Some(Alert::Rejected { report: r, .. }) if r == report
-                    );
-                if resolved {
-                    self.set_alert(None);
+                if report == REPORT_DPI && self.m.borrow_mut().hw_stage.take().is_some() {
+                    let light = {
+                        let c = &self.m.borrow().config;
+                        c.app.stage_colors[c.dpi.active]
+                    };
+                    self.show_tags();
+                    self.ui.light(light, false);
                 }
-                let pending = {
+                let alert_changed = if self.settle(report, seq) {
+                    let mut m = self.m.borrow_mut();
+                    if let Some(cleared) = m.problems.accept(report) {
+                        if m.note.as_deref() == Some(cleared.title().as_str()) {
+                            m.note = m.problems.current().map(|a| a.title());
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                if alert_changed {
+                    self.sync_alert();
+                }
+                let (pending, current_alert) = {
                     {
                         let mut m = self.m.borrow_mut();
                         if let Some(c) = m.sent.remove(&(report, seq)) {
@@ -840,13 +891,17 @@ impl App {
                     }
                     let m = self.m.borrow();
                     let s = &m.state;
-                    m.rejected
+                    let pending = m.rejected
                         || s.pending_dpi.is_some()
                         || s.pending_power.is_some()
-                        || s.pending_polling.is_some()
+                        || s.pending_polling.is_some();
+                    (pending, m.problems.current())
                 };
                 if !pending {
-                    self.set_note("Saved to mouse");
+                    match current_alert {
+                        Some(a) => self.set_note(&a.title()),
+                        None => self.set_note("Saved to mouse"),
+                    }
                 }
             }
             Update::Waiting { .. } => {
@@ -884,11 +939,14 @@ impl App {
                     self.save_config();
                     self.load_section(report);
                 }
-                self.set_alert(Some(Alert::Rejected {
-                    report,
-                    status,
-                    restored,
-                }));
+                {
+                    let mut m = self.m.borrow_mut();
+                    m.problems.reject(report, status, restored);
+                    if let Some(a) = m.problems.current() {
+                        m.note = Some(a.title());
+                    }
+                }
+                self.sync_alert();
             }
         }
         self.refresh();

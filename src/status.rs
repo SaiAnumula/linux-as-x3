@@ -1,5 +1,7 @@
 //! Text and decisions shared by the window and the tray, kept free of GTK.
 
+use std::collections::BTreeMap;
+
 use crate::device::Link;
 use crate::protocol::{REPORT_DPI, REPORT_POLLING, REPORT_POWER};
 
@@ -139,6 +141,58 @@ impl Alert {
     }
 }
 
+/// Active problems shown above the column, newest rejection first, with a
+/// stopped device thread outranking everything else.
+#[derive(Debug, Default)]
+pub struct Alerts {
+    stopped: bool,
+    rejections: BTreeMap<u8, (u64, Alert)>,
+    next_order: u64,
+}
+
+impl Alerts {
+    pub fn current(&self) -> Option<Alert> {
+        if self.stopped {
+            return Some(Alert::Stopped);
+        }
+        self.rejections
+            .values()
+            .max_by_key(|(order, _)| *order)
+            .map(|(_, alert)| *alert)
+    }
+
+    pub fn reject(&mut self, report: u8, status: u8, restored: bool) {
+        self.next_order += 1;
+        let alert = Alert::Rejected {
+            report,
+            status,
+            restored,
+        };
+        self.rejections.insert(report, (self.next_order, alert));
+    }
+
+    pub fn stop(&mut self) {
+        self.stopped = true;
+    }
+
+    /// Clears a rejection after the mouse accepts a write for `report`.
+    pub fn accept(&mut self, report: u8) -> Option<Alert> {
+        self.rejections.remove(&report).map(|(_, alert)| alert)
+    }
+
+    /// Dismisses the currently shown rejection; does nothing when stopped.
+    pub fn dismiss(&mut self) -> Option<Alert> {
+        if self.stopped {
+            return None;
+        }
+        let (&report, _) = self
+            .rejections
+            .iter()
+            .max_by_key(|(_, (order, _))| *order)?;
+        self.rejections.remove(&report).map(|(_, alert)| alert)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -187,6 +241,55 @@ mod tests {
         assert_eq!(unknown.title(), "DPI and sensor settings rejected");
         assert!(unknown.body().contains("unknown"));
         assert!(!Alert::Stopped.dismissible());
+    }
+
+    #[test]
+    fn alerts_queue_shows_newest_reveals_next_and_prioritizes_stopped() {
+        let mut alerts = Alerts::default();
+        assert_eq!(alerts.current(), None);
+        assert_eq!(alerts.dismiss(), None);
+
+        let dpi = Alert::Rejected {
+            report: REPORT_DPI,
+            status: 1,
+            restored: true,
+        };
+        let power = Alert::Rejected {
+            report: REPORT_POWER,
+            status: 2,
+            restored: false,
+        };
+        alerts.reject(REPORT_DPI, 1, true);
+        assert_eq!(alerts.current(), Some(dpi));
+        alerts.reject(REPORT_POWER, 2, false);
+        assert_eq!(alerts.current(), Some(power));
+
+        // Accepting the newest section reveals the earlier rejection.
+        assert_eq!(alerts.accept(REPORT_POWER), Some(power));
+        assert_eq!(alerts.current(), Some(dpi));
+
+        // Re-rejecting another section puts it on top; dismissing reveals the earlier one.
+        let polling = Alert::Rejected {
+            report: REPORT_POLLING,
+            status: 3,
+            restored: true,
+        };
+        alerts.reject(REPORT_POLLING, 3, true);
+        assert_eq!(alerts.current(), Some(polling));
+        assert_eq!(alerts.dismiss(), Some(polling));
+        assert_eq!(alerts.current(), Some(dpi));
+        assert_eq!(alerts.dismiss(), Some(dpi));
+        assert_eq!(alerts.current(), None);
+
+        // Stopped outranks rejections and cannot be dismissed or displaced.
+        alerts.reject(REPORT_DPI, 1, true);
+        alerts.stop();
+        assert_eq!(alerts.current(), Some(Alert::Stopped));
+        assert_eq!(alerts.dismiss(), None);
+        alerts.reject(REPORT_POWER, 2, true);
+        assert_eq!(alerts.current(), Some(Alert::Stopped));
+        assert_eq!(alerts.accept(REPORT_DPI), Some(dpi));
+        assert_eq!(alerts.current(), Some(Alert::Stopped));
     }
 
     #[test]

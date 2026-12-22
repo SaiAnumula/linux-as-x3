@@ -305,6 +305,7 @@ fn alert_view() -> AlertView {
         .orientation(Vertical)
         .spacing(2)
         .css_classes(["alert"])
+        .accessible_role(gtk::AccessibleRole::Alert)
         .margin_start(16)
         .margin_end(16)
         .margin_bottom(12)
