@@ -58,7 +58,7 @@ pub fn summary(link: Option<Link>, awake: bool, percent: Option<u8>) -> String {
 /// or the link changes.
 pub fn subtitle(note: Option<&str>, link: Option<Link>, waiting: bool, has_pending: bool) -> &str {
     if waiting && link == Some(Link::Receiver) && has_pending {
-        return "To apply, nudge the mouse, then let go";
+        return "Nudge the mouse, then let go";
     }
     match (note, link) {
         (Some(note), _) => note,
@@ -337,11 +337,11 @@ mod tests {
         let wait = "Waiting for the mouse. Changes go out when it wakes.";
         assert_eq!(
             subtitle(Some(wait), Some(Link::Receiver), true, true),
-            "To apply, nudge the mouse, then let go"
+            "Nudge the mouse, then let go"
         );
         assert_eq!(
             subtitle(Some("Sending…"), Some(Link::Receiver), true, true),
-            "To apply, nudge the mouse, then let go"
+            "Nudge the mouse, then let go"
         );
         // Never shown on the cable, when disconnected, when not waiting, or with nothing pending.
         assert_eq!(subtitle(Some(wait), Some(Link::Cable), true, true), wait);
