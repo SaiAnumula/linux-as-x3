@@ -59,6 +59,12 @@ pub struct State {
     pub low_alert_fired: bool,
 }
 
+impl State {
+    pub fn has_pending(&self) -> bool {
+        self.pending_dpi.is_some() || self.pending_power.is_some() || self.pending_polling.is_some()
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Accent {
@@ -241,6 +247,7 @@ pub fn save<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::{REPORT_DPI, REPORT_POLLING, REPORT_POWER};
 
     #[test]
     fn saved_config_loads_back_identically() {
@@ -420,6 +427,22 @@ mod tests {
                 "report {report:#04x}"
             );
         }
+    }
+
+    #[test]
+    fn state_has_pending_tracks_each_report_slot() {
+        let mut s = State::default();
+        assert!(!s.has_pending());
+        s.pending_dpi = Some(vec![REPORT_DPI]);
+        assert!(s.has_pending());
+        s.pending_dpi = None;
+        s.pending_power = Some(vec![REPORT_POWER]);
+        assert!(s.has_pending());
+        s.pending_power = None;
+        s.pending_polling = Some(vec![REPORT_POLLING]);
+        assert!(s.has_pending());
+        s.pending_polling = None;
+        assert!(!s.has_pending());
     }
 
     #[test]

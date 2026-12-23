@@ -54,6 +54,8 @@ struct Model {
     unavailable: Option<String>,
     /// Outcome of the latest write, shown under the window title.
     note: Option<String>,
+    /// A delivery attempt went unanswered and a write is still queued.
+    waiting: bool,
     /// A tray host is showing the icon, so hiding the window is safe.
     tray_visible: bool,
     tray_snapshot: Option<tray::Snapshot>,
@@ -174,6 +176,7 @@ impl App {
                 last_seen: None,
                 unavailable: None,
                 note: None,
+                waiting: false,
                 tray_visible: false,
                 tray_snapshot: None,
                 latest_write: BTreeMap::new(),
@@ -667,6 +670,7 @@ impl App {
         let reset_light = {
             let mut m = self.m.borrow_mut();
             m.link = None;
+            m.waiting = false;
             m.awake = false;
             let had_stage = m.hw_stage.take().is_some();
             m.problems.stop();
@@ -822,6 +826,7 @@ impl App {
             Update::Connected(link) => {
                 let mut m = self.m.borrow_mut();
                 m.link = Some(link);
+                m.waiting = false;
                 m.unavailable = None;
                 m.awake = link == Link::Cable;
             }
@@ -829,6 +834,7 @@ impl App {
                 let light = {
                     let mut m = self.m.borrow_mut();
                     m.link = None;
+                    m.waiting = false;
                     m.awake = false;
                     m.hw_stage = None;
                     m.config.app.stage_colors[m.config.dpi.active]
@@ -879,6 +885,8 @@ impl App {
                 let (pending, current_alert) = {
                     {
                         let mut m = self.m.borrow_mut();
+                        // Other reports may still wait for the mouse to wake.
+                        m.waiting &= m.state.has_pending();
                         if let Some(c) = m.sent.remove(&(report, seq)) {
                             m.accepted.insert(report, c);
                         }
@@ -886,11 +894,7 @@ impl App {
                         m.sent.retain(|&(r, s), _| r != report || s > seq);
                     }
                     let m = self.m.borrow();
-                    let s = &m.state;
-                    let pending = s.pending_dpi.is_some()
-                        || s.pending_power.is_some()
-                        || s.pending_polling.is_some();
-                    (pending, m.problems.current())
+                    (m.state.has_pending(), m.problems.current())
                 };
                 if !pending {
                     match current_alert {
@@ -900,6 +904,7 @@ impl App {
                 }
             }
             Update::Waiting { .. } => {
+                self.m.borrow_mut().waiting = true;
                 self.set_note("Waiting for the mouse. Changes go out when it wakes.")
             }
             Update::Rejected {
@@ -907,10 +912,11 @@ impl App {
                 seq,
                 status,
             } => {
-                self.m
-                    .borrow_mut()
-                    .sent
-                    .retain(|&(r, s), _| r != report || s > seq);
+                {
+                    let mut m = self.m.borrow_mut();
+                    m.waiting = false;
+                    m.sent.retain(|&(r, s), _| r != report || s > seq);
+                }
                 if !self.settle(report, seq) {
                     return;
                 }
@@ -1037,11 +1043,8 @@ impl App {
         ui.battery_icon
             .set_visible(m.state.battery_percent.is_some());
         ui.battery.set_tooltip_text(Some(&battery));
-        let subtitle = match (&m.note, m.link) {
-            (Some(note), _) => note.as_str(),
-            (None, None) => "Not connected",
-            (None, Some(_)) => "Connected",
-        };
+        let subtitle =
+            status::subtitle(m.note.as_deref(), m.link, m.waiting, m.state.has_pending());
         self.ui.status.set_label(subtitle);
         self.ui.status.set_tooltip_text(Some(subtitle));
 
