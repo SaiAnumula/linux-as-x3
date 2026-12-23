@@ -16,8 +16,8 @@ use scene::Scene;
 use x3::{
     config::{Accent, LOW_BATTERY_PERCENT_MAX, LOW_BATTERY_PERCENT_MIN},
     protocol::{
-        DEBOUNCE_MS_MAX, DEBOUNCE_MS_MIN, DPI_MAX, DPI_MIN, DPI_SLOTS, DPI_STEP, POLLING_RATES,
-        SLEEP_MAX_MINUTES, SLEEP_MIN_MINUTES,
+        Action, DEBOUNCE_MS_MAX, DEBOUNCE_MS_MIN, DPI_MAX, DPI_MIN, DPI_SLOTS, DPI_STEP,
+        POLLING_RATES, SLEEP_MAX_MINUTES, SLEEP_MIN_MINUTES,
     },
 };
 
@@ -57,6 +57,9 @@ pub struct Ui {
     pub motion_sync: adw::SwitchRow,
     pub sleep: adw::SpinRow,
     pub deep_sleep: adw::SpinRow,
+    /// One per physical button, in `Buttons::actions` order; items follow `Action::ALL`.
+    pub buttons: Vec<adw::ComboRow>,
+    pub reset_buttons: adw::ButtonRow,
     pub apply: gtk::Button,
     pub discard: gtk::Button,
     pub dirty: gtk::Revealer,
@@ -108,6 +111,27 @@ pub fn parse_hex(text: &str) -> Option<u32> {
     (hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
         .then(|| u32::from_str_radix(hex, 16).ok())
         .flatten()
+}
+
+fn action_label(a: Action) -> &'static str {
+    match a {
+        Action::Left => "Left click",
+        Action::Right => "Right click",
+        Action::Middle => "Middle click",
+        Action::Back => "Back",
+        Action::Forward => "Forward",
+        Action::DoubleClick => "Double click",
+        Action::DpiCycle => "DPI cycle",
+        Action::DpiUp => "DPI up",
+        Action::DpiDown => "DPI down",
+        Action::PlayPause => "Play / pause",
+        Action::PreviousTrack => "Previous track",
+        Action::NextTrack => "Next track",
+        Action::Mute => "Mute",
+        Action::VolumeUp => "Volume up",
+        Action::VolumeDown => "Volume down",
+        Action::Disabled => "Disabled",
+    }
 }
 
 /// Battery color by charge, never the accent.
@@ -435,6 +459,31 @@ pub fn build(app: &adw::Application) -> Ui {
     let timers = group(&[sleep.upcast_ref(), deep_sleep.upcast_ref()]);
     scene.watch(&timers, Focus::Power);
     section(&device, "POWER", &timers);
+    let action_labels = Action::ALL.map(action_label);
+    let buttons: Vec<_> = [
+        "Left",
+        "Right",
+        "Wheel click",
+        "DPI button",
+        "Side forward",
+        "Side back",
+    ]
+    .into_iter()
+    .map(|title| {
+        adw::ComboRow::builder()
+            .title(title)
+            .model(&gtk::StringList::new(&action_labels))
+            .build()
+    })
+    .collect();
+    let reset_buttons = adw::ButtonRow::builder().title("Reset to defaults").build();
+    let button_group = adw::PreferencesGroup::new();
+    for row in &buttons {
+        button_group.add(row);
+    }
+    button_group.add(&reset_buttons);
+    scene.watch(&button_group, Focus::Clicks);
+    section(&device, "BUTTONS", &button_group);
 
     let apply = gtk::Button::with_label("Apply");
     apply.add_css_class("suggested-action");
@@ -551,6 +600,8 @@ pub fn build(app: &adw::Application) -> Ui {
         motion_sync,
         sleep,
         deep_sleep,
+        buttons,
+        reset_buttons,
         apply,
         discard,
         dirty,

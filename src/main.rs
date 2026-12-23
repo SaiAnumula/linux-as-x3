@@ -14,8 +14,8 @@ use gtk::{gio, glib};
 use x3::config::{self, Config, State};
 use x3::device::Link;
 use x3::protocol::{
-    self, DEBOUNCE_MS_MIN, DPI_MAX, DPI_SLOTS, POLLING_RATES, Polling, Power, REPORT_DPI,
-    REPORT_POLLING, REPORT_POWER, Sensor,
+    self, Action, Buttons, DEBOUNCE_MS_MIN, DPI_MAX, DPI_SLOTS, POLLING_RATES, Polling, Power,
+    REPORT_BUTTONS, REPORT_DPI, REPORT_POLLING, REPORT_POWER, Sensor,
 };
 use x3::status::{self, AWAKE_TIMEOUT_SECS, LowBatteryAlert, Presence};
 use x3::worker::{self, Update, Write};
@@ -126,6 +126,7 @@ impl App {
             (REPORT_DPI, &mut state.pending_dpi),
             (REPORT_POWER, &mut state.pending_power),
             (REPORT_POLLING, &mut state.pending_polling),
+            (REPORT_BUTTONS, &mut state.pending_buttons),
         ] {
             if slot
                 .as_ref()
@@ -143,6 +144,7 @@ impl App {
             (REPORT_DPI, &state.pending_dpi),
             (REPORT_POWER, &state.pending_power),
             (REPORT_POLLING, &state.pending_polling),
+            (REPORT_BUTTONS, &state.pending_buttons),
         ]
         .into_iter()
         .filter(|&(id, slot)| slot.is_none() && !(reordered && id == REPORT_DPI))
@@ -197,11 +199,16 @@ impl App {
         // Writes the mouse never confirmed in an earlier run go out again, exactly as sent.
         let pending: Vec<Vec<u8>> = {
             let s = &this.m.borrow().state;
-            [&s.pending_dpi, &s.pending_power, &s.pending_polling]
-                .into_iter()
-                .flatten()
-                .cloned()
-                .collect()
+            [
+                &s.pending_dpi,
+                &s.pending_power,
+                &s.pending_polling,
+                &s.pending_buttons,
+            ]
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect()
         };
         for report in pending {
             this.send_report(report);
@@ -339,6 +346,13 @@ impl App {
         for s in [&ui.sleep, &ui.deep_sleep] {
             s.connect_value_notify(weak(self, |a, _| a.draft_changed()));
         }
+        for row in &ui.buttons {
+            row.connect_selected_notify(weak(self, |a, _| a.draft_changed()));
+        }
+        // Fills the controls only; Apply sends them like any other edit.
+        ui.reset_buttons.connect_activated(weak(self, |a, _| {
+            a.set_section(&Config::default(), REPORT_BUTTONS)
+        }));
 
         ui.resend.connect_activated(weak(self, |a, _| a.resend()));
         ui.hover_pan
@@ -384,6 +398,7 @@ impl App {
         self.set_section(&c, REPORT_DPI);
         self.set_section(&c, REPORT_POWER);
         self.set_section(&c, REPORT_POLLING);
+        self.set_section(&c, REPORT_BUTTONS);
         ui.tray.set_active(c.app.tray);
         ui.notify.set_active(c.app.low_battery_notify);
         ui.threshold.set_value(c.app.low_battery_percent.into());
@@ -424,6 +439,12 @@ impl App {
                 let polling = POLLING_RATES.iter().position(|&hz| hz == c.polling.hz);
                 ui.polling
                     .set_selected(polling.unwrap_or(POLLING_RATES.len() - 1) as u32);
+            }
+            REPORT_BUTTONS => {
+                for (row, action) in ui.buttons.iter().zip(c.buttons.actions()) {
+                    let i = Action::ALL.iter().position(|&a| a == action).unwrap_or(0);
+                    row.set_selected(i as u32);
+                }
             }
             _ => {}
         }
@@ -600,6 +621,14 @@ impl App {
         }
     }
 
+    fn send_buttons(&self) {
+        let report = protocol::buttons_report(&self.m.borrow().config.buttons).map(|r| r.to_vec());
+        match report {
+            Ok(r) => self.send_report(r),
+            Err(e) => self.toast(&format!("Not sent: {e}")),
+        }
+    }
+
     /// Records `report` as pending (so a restart replays it) and queues it.
     fn send_report(&self, report: Vec<u8>) {
         // Taken from the report, not the config: a write replayed from an
@@ -673,7 +702,7 @@ impl App {
         self.refresh();
     }
 
-    fn draft(&self) -> (Sensor, Power, Polling) {
+    fn draft(&self) -> (Sensor, Power, Polling, Buttons) {
         let ui = &self.ui;
         let sensor = Sensor {
             lift_off_2mm: ui.lift_off.selected() == 1,
@@ -692,25 +721,42 @@ impl App {
                 .copied()
                 .unwrap_or(Polling::default().hz),
         };
-        (sensor, power, polling)
+        let mut actions = [Action::Disabled; 6];
+        for (a, row) in actions.iter_mut().zip(&ui.buttons) {
+            *a = Action::ALL
+                .get(row.selected() as usize)
+                .copied()
+                .unwrap_or(Action::Disabled);
+        }
+        (sensor, power, polling, Buttons::from_actions(actions))
     }
 
     fn draft_changed(&self) {
-        let (sensor, power, polling) = self.draft();
+        let (sensor, power, polling, buttons) = self.draft();
         let c = &self.m.borrow().config;
-        self.ui
-            .dirty
-            .set_reveal_child(sensor != c.sensor || power != c.power || polling != c.polling);
+        self.ui.dirty.set_reveal_child(
+            sensor != c.sensor || power != c.power || polling != c.polling || buttons != c.buttons,
+        );
     }
 
     fn apply(self: &Rc<Self>) {
-        let (sensor, power, polling) = self.draft();
-        let (sensor_changed, power_changed, polling_changed) = {
+        let (sensor, power, polling, buttons) = self.draft();
+        // A mapping without a left click stays in the controls, unsent, for the user to fix.
+        let refused = protocol::buttons_report(&buttons).err();
+        let (sensor_changed, power_changed, polling_changed, buttons_changed) = {
             let c = &mut self.m.borrow_mut().config;
-            let changed = (sensor != c.sensor, power != c.power, polling != c.polling);
+            let changed = (
+                sensor != c.sensor,
+                power != c.power,
+                polling != c.polling,
+                refused.is_none() && buttons != c.buttons,
+            );
             c.sensor = sensor;
             c.power = power;
             c.polling = polling;
+            if changed.3 {
+                c.buttons = buttons;
+            }
             changed
         };
         self.save_config();
@@ -727,7 +773,13 @@ impl App {
             }
             self.send_dpi();
         }
-        self.ui.dirty.set_reveal_child(false);
+        if buttons_changed {
+            self.send_buttons();
+        }
+        if let Some(e) = &refused {
+            self.toast(&format!("Buttons not sent: {e}"));
+        }
+        self.ui.dirty.set_reveal_child(refused.is_some());
     }
 
     /// Sends the saved state again, for when another tool changed the mouse.
@@ -740,6 +792,7 @@ impl App {
         self.send_dpi();
         self.send_power();
         self.send_polling();
+        self.send_buttons();
     }
 
     // --------------------------------------------------------------- device news
@@ -784,6 +837,7 @@ impl App {
                         || s.pending_dpi.is_some()
                         || s.pending_power.is_some()
                         || s.pending_polling.is_some()
+                        || s.pending_buttons.is_some()
                 };
                 if !pending {
                     self.set_note("Saved to mouse");
@@ -824,6 +878,7 @@ impl App {
                     REPORT_DPI => "DPI and sensor settings",
                     REPORT_POWER => "power settings",
                     REPORT_POLLING => "polling settings",
+                    REPORT_BUTTONS => "button mapping",
                     _ => "settings",
                 };
                 let msg = if restored {
@@ -1043,6 +1098,7 @@ fn pending_slot(state: &mut State, report: u8) -> Option<&mut Option<Vec<u8>>> {
         REPORT_DPI => Some(&mut state.pending_dpi),
         REPORT_POWER => Some(&mut state.pending_power),
         REPORT_POLLING => Some(&mut state.pending_polling),
+        REPORT_BUTTONS => Some(&mut state.pending_buttons),
         _ => None,
     }
 }

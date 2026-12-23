@@ -17,6 +17,7 @@ pub const REPORT_PREAMBLE: u8 = 0x0c;
 pub const REPORT_DPI: u8 = 0x04;
 pub const REPORT_POWER: u8 = 0x05;
 pub const REPORT_POLLING: u8 = 0x06;
+pub const REPORT_BUTTONS: u8 = 0x08;
 
 pub const DPI_STEP: u16 = 50;
 pub const DPI_MIN: u16 = 50;
@@ -76,6 +77,114 @@ pub struct Polling {
     pub hz: u16,
 }
 
+/// What a button does. The discriminant is the wire code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[repr(u8)]
+pub enum Action {
+    Left = 0x02,
+    Right = 0x03,
+    Middle = 0x04,
+    Back = 0x05,
+    Forward = 0x06,
+    DoubleClick = 0x07,
+    DpiCycle = 0x0d,
+    DpiUp = 0x0e,
+    DpiDown = 0x0f,
+    PlayPause = 0x18,
+    PreviousTrack = 0x16,
+    NextTrack = 0x17,
+    Mute = 0x1a,
+    VolumeUp = 0x1b,
+    VolumeDown = 0x1c,
+    Disabled = 0x01,
+}
+
+impl Action {
+    pub const ALL: [Self; 16] = [
+        Self::Left,
+        Self::Right,
+        Self::Middle,
+        Self::Back,
+        Self::Forward,
+        Self::DoubleClick,
+        Self::DpiCycle,
+        Self::DpiUp,
+        Self::DpiDown,
+        Self::PlayPause,
+        Self::PreviousTrack,
+        Self::NextTrack,
+        Self::Mute,
+        Self::VolumeUp,
+        Self::VolumeDown,
+        Self::Disabled,
+    ];
+}
+
+/// The report's entry each physical button drives, in [`Buttons::actions`]
+/// order. The mode key (entry 4) and entries no button triggers keep the
+/// vendor's values.
+pub const BUTTON_ENTRIES: [usize; 6] = [0, 1, 2, 3, 6, 7];
+
+/// The vendor's reset table: one action code per report entry.
+const FACTORY_BUTTONS: [u8; 18] = [
+    0x02, 0x03, 0x04, 0x0d, 0x3c, 0x0f, 0x06, 0x05, 0x3c, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+    0x0a, 0x09,
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Buttons {
+    pub left: Action,
+    pub right: Action,
+    pub middle: Action,
+    pub dpi: Action,
+    pub forward: Action,
+    pub back: Action,
+}
+
+impl Default for Buttons {
+    fn default() -> Self {
+        Self {
+            left: Action::Left,
+            right: Action::Right,
+            middle: Action::Middle,
+            dpi: Action::DpiCycle,
+            forward: Action::Forward,
+            back: Action::Back,
+        }
+    }
+}
+
+impl Buttons {
+    pub fn actions(&self) -> [Action; 6] {
+        [
+            self.left,
+            self.right,
+            self.middle,
+            self.dpi,
+            self.forward,
+            self.back,
+        ]
+    }
+
+    pub fn from_actions([left, right, middle, dpi, forward, back]: [Action; 6]) -> Self {
+        Self {
+            left,
+            right,
+            middle,
+            dpi,
+            forward,
+            back,
+        }
+    }
+
+    /// Without a left click there is no way to click back to a working mapping.
+    pub fn has_left_click(&self) -> bool {
+        self.actions().contains(&Action::Left)
+    }
+}
+
 impl Default for Polling {
     fn default() -> Self {
         Self { hz: 1000 }
@@ -90,6 +199,7 @@ pub enum InvalidSetting {
     Debounce(u8),
     Sleep(u8),
     PollingRate(u16),
+    NoLeftClick,
 }
 
 impl std::fmt::Display for InvalidSetting {
@@ -110,6 +220,7 @@ impl std::fmt::Display for InvalidSetting {
                 "{m} min sleep timer (allowed {SLEEP_MIN_MINUTES} to {SLEEP_MAX_MINUTES})"
             ),
             Self::PollingRate(hz) => write!(f, "{hz} Hz polling (allowed {POLLING_RATES:?})"),
+            Self::NoLeftClick => write!(f, "keep at least one button on left click"),
         }
     }
 }
@@ -203,12 +314,32 @@ pub fn polling_report(p: &Polling) -> Result<[u8; 9], InvalidSetting> {
     Ok([REPORT_POLLING, 9, 0x01, divider, !divider, 0, 0, 0, 0])
 }
 
+/// Report 0x08: 18 entries of (action, modifier, key) and a checksum.
+pub fn buttons_report(b: &Buttons) -> Result<[u8; 59], InvalidSetting> {
+    if !b.has_left_click() {
+        return Err(InvalidSetting::NoLeftClick);
+    }
+    let mut r = [0u8; 59];
+    r[0] = REPORT_BUTTONS;
+    r[1] = 59;
+    r[2] = 0x01;
+    for (i, code) in FACTORY_BUTTONS.into_iter().enumerate() {
+        r[3 + i * 3] = code;
+    }
+    for (entry, action) in BUTTON_ENTRIES.into_iter().zip(b.actions()) {
+        r[3 + entry * 3] = action as u8;
+    }
+    put_checksum(&mut r, 3, 57);
+    Ok(r)
+}
+
 /// Whether `report` is a complete report as this module builds them, with a
 /// valid checksum. Guards replaying bytes read back from disk.
 pub fn is_well_formed(report: &[u8]) -> bool {
     let (len, end) = match report.first() {
         Some(&REPORT_DPI) => (56, 50),
         Some(&REPORT_POWER) => (15, 11),
+        Some(&REPORT_BUTTONS) => (59, 57),
         Some(&REPORT_POLLING) => {
             return report.len() == 9
                 && report[..3] == [REPORT_POLLING, 9, 0x01]
@@ -235,6 +366,7 @@ pub enum Settings {
     Dpi(Dpi, Sensor),
     Power(Power),
     Polling(Polling),
+    Buttons(Buttons),
 }
 
 /// Reads back the settings in a report this module built. Anything that would
@@ -278,6 +410,16 @@ pub fn decode(r: &[u8]) -> Option<Settings> {
         REPORT_POLLING => Settings::Polling(Polling {
             hz: 1000 / u16::from(r[3]),
         }),
+        REPORT_BUTTONS => {
+            let mut actions = [Action::Disabled; 6];
+            for (a, entry) in actions.iter_mut().zip(BUTTON_ENTRIES) {
+                let code = r[3 + entry * 3];
+                *a = Action::ALL.into_iter().find(|&a| a as u8 == code)?;
+            }
+            let buttons = Buttons::from_actions(actions);
+            let same = buttons_report(&buttons).ok()?[..] == *r;
+            same.then_some(Settings::Buttons(buttons))?
+        }
         _ => return None,
     };
     Some(settings)
@@ -343,6 +485,32 @@ mod tests {
         0x05, 0x0f, 0x01, 0x00, 0x05, 0xa8, 0xff, 0x00, 0x00, 0x0a, 0x02, 0x01, 0xb8, 0x00, 0x00,
     ];
 
+    /// x3ctl's `build_button_report` for its factory table, and for that table
+    /// with right and middle swapped, DPI up, play/pause forward, volume down back.
+    const X3CTL_FACTORY_BUTTONS: [u8; 59] = [
+        0x08, 0x3b, 0x01, 0x02, 0x00, 0x00, 0x03, 0x00, 0x00, 0x04, 0x00, 0x00, 0x0d, 0x00, 0x00,
+        0x3c, 0x00, 0x00, 0x0f, 0x00, 0x00, 0x06, 0x00, 0x00, 0x05, 0x00, 0x00, 0x3c, 0x00, 0x00,
+        0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00,
+        0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x0a, 0x00, 0x00, 0x09, 0x00, 0x00, 0x00, 0xc2,
+    ];
+    const X3CTL_REMAPPED_BUTTONS: [u8; 59] = [
+        0x08, 0x3b, 0x01, 0x02, 0x00, 0x00, 0x04, 0x00, 0x00, 0x03, 0x00, 0x00, 0x0e, 0x00, 0x00,
+        0x3c, 0x00, 0x00, 0x0f, 0x00, 0x00, 0x18, 0x00, 0x00, 0x1c, 0x00, 0x00, 0x3c, 0x00, 0x00,
+        0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00,
+        0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x0a, 0x00, 0x00, 0x09, 0x00, 0x00, 0x00, 0xec,
+    ];
+
+    fn remapped() -> Buttons {
+        Buttons {
+            right: Action::Middle,
+            middle: Action::Right,
+            dpi: Action::DpiUp,
+            forward: Action::PlayPause,
+            back: Action::VolumeDown,
+            ..Buttons::default()
+        }
+    }
+
     fn checksum_ok(r: &[u8], start: usize, end: usize) -> bool {
         let sum: u16 = r[start..end].iter().map(|&b| u16::from(b)).sum();
         r[end..end + 2] == sum.to_be_bytes()
@@ -369,6 +537,15 @@ mod tests {
             deep_sleep_minutes: 10,
         };
         assert_eq!(power_report(&p).unwrap(), MY_POWER);
+    }
+
+    #[test]
+    fn buttons_report_matches_x3ctl_layout() {
+        assert_eq!(
+            buttons_report(&Buttons::default()).unwrap(),
+            X3CTL_FACTORY_BUTTONS
+        );
+        assert_eq!(buttons_report(&remapped()).unwrap(), X3CTL_REMAPPED_BUTTONS);
     }
 
     #[test]
@@ -455,6 +632,25 @@ mod tests {
             let r = polling_report(&Polling { hz }).unwrap();
             assert_eq!(decode(&r), Some(Settings::Polling(Polling { hz })));
         }
+        for a in Action::ALL.into_iter().filter(|&a| a != Action::Left) {
+            let b = Buttons {
+                right: Action::Left,
+                left: a,
+                back: a,
+                ..remapped()
+            };
+            let r = buttons_report(&b).unwrap();
+            assert_eq!(decode(&r), Some(Settings::Buttons(b)));
+        }
+
+        // Valid checksums, but a mode key moved off its vendor action and an unknown code.
+        for (entry, code) in [(4, 0x02), (6, 0x11)] {
+            let mut r = X3CTL_REMAPPED_BUTTONS;
+            r[3 + entry * 3] = code;
+            put_checksum(&mut r, 3, 57);
+            assert!(is_well_formed(&r));
+            assert_eq!(decode(&r), None);
+        }
 
         // A checksum-valid report no settings encode to, here starting on a missing stage.
         let mut r = dpi_report(&Dpi::default(), &Sensor::default()).unwrap();
@@ -468,6 +664,8 @@ mod tests {
     fn only_complete_reports_with_valid_checksums_are_well_formed() {
         assert!(is_well_formed(&MY_DPI));
         assert!(is_well_formed(&MY_POWER));
+        assert!(is_well_formed(&X3CTL_REMAPPED_BUTTONS));
+        assert!(!is_well_formed(&X3CTL_REMAPPED_BUTTONS[..57]));
         assert!(!is_well_formed(&[]));
         assert!(!is_well_formed(&MY_DPI[..52]));
         let mut bad = MY_POWER;
@@ -514,6 +712,12 @@ mod tests {
                 Err(InvalidSetting::PollingRate(hz))
             );
         }
+
+        let no_left = Buttons {
+            left: Action::Right,
+            ..remapped()
+        };
+        assert_eq!(buttons_report(&no_left), Err(InvalidSetting::NoLeftClick));
     }
 
     #[test]
