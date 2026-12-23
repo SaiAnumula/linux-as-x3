@@ -23,7 +23,7 @@ The 960×680 window shrinks to 720×560. The 3D preview fills the window; the mo
 
 Other problems show as toasts: `Not sent: …`, `Could not save settings: …`, `Could not save state: …`, `Tray icon unavailable: …`, and the unreadable-config messages under Files.
 
-A low-battery notification, `Mouse battery low` / `Your X3 is at 10%.`, fires once each time the battery drops below the threshold. It comes from the app (`src/main.rs`), so it works with the tray icon off.
+A low-battery notification, `Mouse battery low` / `Your X3 is at 10%.`, fires once each time the battery drops below the threshold. It comes from the app (`src/main.rs`), so it works with the tray icon off. **Notify below** goes from 15% to 95%, because the lowest level the mouse reports is 10%. A lower value in an older config file is raised to 15%.
 
 ## Tray (`src/tray.rs`)
 
