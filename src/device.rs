@@ -22,6 +22,9 @@ pub struct Node {
     pub link: Link,
     /// The node's sysfs directory, used to confirm `path` still is this device.
     sys: PathBuf,
+    /// Inode of `sys`. A replugged device can get its old name back, but sysfs
+    /// gives it a new inode.
+    instance: u64,
 }
 
 /// Configuration interfaces present right now, cable first.
@@ -42,12 +45,14 @@ fn find_in(sysfs: &Path) -> Vec<Node> {
         .flatten()
         .filter_map(|e| {
             let dev = e.path().join("device");
+            let instance = fs::metadata(e.path()).ok()?.ino();
             let link = link_for(&fs::read_to_string(dev.join("uevent")).ok()?)?;
             let descriptor = fs::read(dev.join("report_descriptor")).ok()?;
             has_feature_report(&descriptor, REPORT_DPI).then(|| Node {
                 path: Path::new("/dev").join(e.file_name()),
                 link,
                 sys: e.path(),
+                instance,
             })
         })
         .collect();

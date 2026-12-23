@@ -5,7 +5,7 @@ use std::io;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::time::{Duration, Instant};
 
-use crate::device::{self, Device, Link};
+use crate::device::{self, Device, Link, Node};
 use crate::protocol::{self, Event, PREAMBLE, REPORT_PREAMBLE};
 
 /// A complete feature report. `seq` identifies this write so an older write's
@@ -75,6 +75,15 @@ const SCAN_INTERVAL: Duration = Duration::from_secs(1);
 const CABLE_CHECK_INTERVAL: Duration = Duration::from_secs(2);
 const RETRY_INTERVAL: Duration = Duration::from_secs(5);
 const QUICK_DROP: Duration = Duration::from_secs(5);
+/// Each quick drop in a row doubles the wait before a retry, up to this many.
+const MAX_QUICK_DROPS: u32 = 5;
+
+/// A node that dropped soon after it was opened.
+struct Failing {
+    node: Node,
+    drops: u32,
+    retry_at: Instant,
+}
 
 /// Sends the preamble and `report`, waiting for the mouse to acknowledge each.
 /// Events that arrive meanwhile go to `other`.
@@ -223,7 +232,7 @@ pub fn run(commands: Receiver<Write>, updates: async_channel::Sender<Update>) {
     let mut queue = Queue::default();
     let mut dev: Option<Device> = None;
     let mut connected_at = Instant::now();
-    let mut quick_drops = 0u32;
+    let mut failing: Option<Failing> = None;
     let mut unavailable: Option<String> = None;
     let mut next_scan = Instant::now();
     let mut next_cable_check = Instant::now();
@@ -271,6 +280,12 @@ pub fn run(commands: Receiver<Write>, updates: async_channel::Sender<Update>) {
                 if check_cable && node.link != Link::Cable {
                     continue;
                 }
+                if failing
+                    .as_ref()
+                    .is_some_and(|f| f.node == node && now < f.retry_at)
+                {
+                    continue;
+                }
                 let link = node.link;
                 match Device::open(node) {
                     Ok(d) => {
@@ -313,15 +328,22 @@ pub fn run(commands: Receiver<Write>, updates: async_channel::Sender<Update>) {
                 }
             });
         }
-        if io_result.is_err() {
-            dev = None;
+        if io_result.is_err()
+            && let Some(Device { node, .. }) = dev.take()
+        {
+            let now = Instant::now();
             // A node that keeps failing right after opening is retried less often.
-            quick_drops = if connected_at.elapsed() < QUICK_DROP {
-                (quick_drops + 1).min(5)
-            } else {
-                0
-            };
-            next_scan = Instant::now() + SCAN_INTERVAL * (1 << quick_drops);
+            // Replugging makes a new node, which the next scan opens.
+            failing = (connected_at.elapsed() < QUICK_DROP).then(|| {
+                let before = failing.take().filter(|f| f.node == node);
+                let drops = before.map_or(1, |f| (f.drops + 1).min(MAX_QUICK_DROPS));
+                Failing {
+                    node,
+                    drops,
+                    retry_at: now + SCAN_INTERVAL * (1 << drops),
+                }
+            });
+            next_scan = now + SCAN_INTERVAL;
             emit(Update::Disconnected);
         }
     }
