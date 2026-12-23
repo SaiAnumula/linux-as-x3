@@ -20,6 +20,9 @@ pub const STAGE_COLORS: [u32; DPI_SLOTS] = [
 
 /// The mouse reports battery in steps of 10% down to 10%, and the alert fires
 /// below the threshold, so a threshold of 10% or less would stay silent.
+/// As many symlinks in a row as Linux follows.
+const MAX_LINKS: usize = 40;
+
 pub const LOW_BATTERY_PERCENT_MIN: u8 = 15;
 pub const LOW_BATTERY_PERCENT_MAX: u8 = 95;
 
@@ -226,10 +229,34 @@ pub fn load<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
     }
 }
 
+/// The file `path` leads to through any symlinks. It may not exist yet, which
+/// `fs::canonicalize` would refuse.
+fn link_target(path: &Path) -> io::Result<PathBuf> {
+    let mut path = path.to_path_buf();
+    for _ in 0..MAX_LINKS {
+        match fs::read_link(&path) {
+            // An absolute target replaces the whole path.
+            Ok(target) => path = path.with_file_name("").join(target),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::InvalidInput | io::ErrorKind::NotFound
+                ) =>
+            {
+                return Ok(path);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::from_raw_os_error(libc::ELOOP))
+}
+
+/// Replaces the file in one step. A symlink stays, and the file it leads to is replaced.
 pub fn save<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     use std::io::Write as _;
 
     let text = toml::to_string_pretty(value).map_err(io::Error::other)?;
+    let path = &link_target(path)?;
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
@@ -437,5 +464,25 @@ mod tests {
         let r: io::Result<Config> = load(&path);
         fs::remove_file(&path).unwrap();
         assert_eq!(r.unwrap_err().kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn saving_through_a_symlink_keeps_it_and_writes_its_target() {
+        let root = std::env::temp_dir().join(format!("x3-link-{}", std::process::id()));
+        fs::create_dir_all(root.join("x3")).unwrap();
+        let link = root.join("x3/config.toml");
+        // A link to a link, relative, to a file and folder that don't exist yet.
+        std::os::unix::fs::symlink("second.toml", &link).unwrap();
+        std::os::unix::fs::symlink("../dotfiles/x3.toml", root.join("x3/second.toml")).unwrap();
+        let mut c = Config::default();
+        for hz in [500, 125] {
+            c.polling.hz = hz;
+            save(&link, &c).unwrap();
+            assert!(link.is_symlink() && root.join("x3/second.toml").is_symlink());
+            let target = root.join("dotfiles/x3.toml");
+            assert!(!target.is_symlink());
+            assert_eq!(load::<Config>(&target).unwrap(), c);
+        }
+        fs::remove_dir_all(&root).unwrap();
     }
 }

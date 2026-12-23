@@ -39,7 +39,7 @@ If the tray host (Waybar, for example) stops, or starts after x3, a hidden windo
 
 ## Files
 
-- Settings live in `~/.config/x3/config.toml`, or under `$XDG_CONFIG_HOME` when it is set to an absolute path. `[polling] hz` is 125, 250, 500 or 1000 (default 1000); any other value falls back to 1000. In `[app]`, `accent` accepts `purple` (default), `cyan`, `coral`, `emerald`, `amber` or `ice`. Older files use purple. `hover_pan` (default `true`) and `stage_colors` (eight `0xRRGGBB` integers) are optional; older files get the defaults, and a leftover `dpi_step` is ignored.
+- Settings live in `~/.config/x3/config.toml`, or under `$XDG_CONFIG_HOME` when it is set to an absolute path. A symlinked file stays a link, and saves go to its target, which x3 creates if it is missing. `[polling] hz` is 125, 250, 500 or 1000 (default 1000); any other value falls back to 1000. In `[app]`, `accent` accepts `purple` (default), `cyan`, `coral`, `emerald`, `amber` or `ice`. Older files use purple. `hover_pan` (default `true`) and `stage_colors` (eight `0xRRGGBB` integers) are optional; older files get the defaults, and a leftover `dpi_step` is ignored.
 - If `config.toml` cannot be parsed, the app renames it to `config.toml.bad-<unix time>`, starts with defaults and shows a toast with the new path. If the rename fails, a toast says changes will not be saved until the file is fixed or removed, and saving stays off.
 - The last battery reading and the exact bytes of any write the mouse has not confirmed live in `~/.local/state/x3/state.toml` (`$XDG_STATE_HOME` is honored the same way). The app replays those bytes on its next start. A config whose stages are out of order is sorted on load, and the sorted stages are sent to the mouse once.
 
