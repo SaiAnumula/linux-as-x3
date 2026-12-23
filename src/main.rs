@@ -66,8 +66,6 @@ struct Model {
     accepted: BTreeMap<u8, Config>,
     next_seq: u64,
     alert: LowBatteryAlert,
-    /// The newest write was refused; a later confirmation must not hide that.
-    rejected: bool,
     /// Active problems shown above the column until resolved or dismissed.
     problems: Alerts,
     /// Stage the mouse reported after its stage button was pressed; cleared
@@ -183,7 +181,6 @@ impl App {
                 accepted,
                 next_seq: 0,
                 alert,
-                rejected: false,
                 problems: Alerts::default(),
                 hw_stage: None,
                 config_locked,
@@ -649,7 +646,6 @@ impl App {
         }
         let seq = {
             let mut m = self.m.borrow_mut();
-            m.rejected = false;
             m.next_seq += 1;
             let seq = m.next_seq;
             m.latest_write.insert(report[0], seq);
@@ -891,8 +887,7 @@ impl App {
                     }
                     let m = self.m.borrow();
                     let s = &m.state;
-                    let pending = m.rejected
-                        || s.pending_dpi.is_some()
+                    let pending = s.pending_dpi.is_some()
                         || s.pending_power.is_some()
                         || s.pending_polling.is_some();
                     (pending, m.problems.current())
@@ -921,7 +916,6 @@ impl App {
                 }
                 let restored = {
                     let m = &mut *self.m.borrow_mut();
-                    m.rejected = true;
                     let restored = m
                         .accepted
                         .get(&report)
