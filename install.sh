@@ -37,10 +37,17 @@ replace_line data/io.github.SaiAnumula.x3.desktop Exec= "Exec=$exec_path" > "$de
 
 units="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 mkdir -p "$units"
+updating=
+[[ -e "$units/x3.service" ]] && updating=1
 replace_line data/x3.service ExecStart= "ExecStart=$exec_path --background" > "$units/x3.service"
 if command -v systemctl >/dev/null && systemctl --user daemon-reload 2>/dev/null; then
-    systemctl --user enable --quiet x3.service
-    if systemctl --user is-active --quiet graphical-session.target; then
+    if [[ -z "$updating" ]]; then
+        systemctl --user enable --quiet x3.service
+    fi
+    if ! systemctl --user is-enabled --quiet x3.service; then
+        systemctl --user try-restart x3.service
+        echo "x3 still doesn't start with your desktop. To turn that on: systemctl --user enable --now x3.service"
+    elif systemctl --user is-active --quiet graphical-session.target; then
         systemctl --user restart x3.service
     fi
 else

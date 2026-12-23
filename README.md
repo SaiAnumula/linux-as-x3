@@ -53,6 +53,8 @@ The systemd user service, `x3.service`, starts `x3 --background` with the graphi
 systemctl --user disable --now x3.service
 ```
 
+It stays off when you update with `./install.sh`. To turn it back on, use `enable` instead of `disable`.
+
 **Quit** in the tray menu stops the service until the next login.
 
 When the tray is off, `--background` opens the window as usual.
