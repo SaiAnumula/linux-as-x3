@@ -18,11 +18,11 @@ pub const STAGE_COLORS: [u32; DPI_SLOTS] = [
     0x5385ff, 0x30e5ff, 0x53ea82, 0xffe95a, 0xff515e, 0xc666ff, 0xffa538, 0xffffff,
 ];
 
-/// The mouse reports battery in steps of 10% down to 10%, and the alert fires
-/// below the threshold, so a threshold of 10% or less would stay silent.
 /// As many symlinks in a row as Linux follows.
 const MAX_LINKS: usize = 40;
 
+/// The mouse reports battery in steps of 10% down to 10%, and the alert fires
+/// below the threshold, so a threshold of 10% or less would stay silent.
 pub const LOW_BATTERY_PERCENT_MIN: u8 = 15;
 pub const LOW_BATTERY_PERCENT_MAX: u8 = 95;
 
