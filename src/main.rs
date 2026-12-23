@@ -24,6 +24,9 @@ use ui::Ui;
 
 const APP_ID: &str = "io.github.SaiAnumula.x3";
 const DPI_SEND_DELAY: Duration = Duration::from_millis(350);
+/// How long a closed app stays for the mouse to answer. It covers a few of the
+/// worker's retries; a write still unanswered then goes out on the next start.
+const EXIT_WAIT: Duration = Duration::from_secs(15);
 const STATE_SAVE_INTERVAL: Duration = Duration::from_secs(60);
 
 fn unix_now() -> u64 {
@@ -76,6 +79,9 @@ struct Model {
     /// would destroy it.
     config_locked: bool,
     dpi_timer: Option<glib::SourceId>,
+    /// Set while the app is closed but stays for the mouse to answer; fires
+    /// when `EXIT_WAIT` is over.
+    exit_timer: Option<glib::SourceId>,
     state_saved_at: Instant,
 }
 
@@ -185,6 +191,7 @@ impl App {
                 hw_stage: None,
                 config_locked,
                 dpi_timer: None,
+                exit_timer: None,
                 state_saved_at: Instant::now(),
             }),
             loading: Cell::new(false),
@@ -226,10 +233,12 @@ impl App {
             async move {
                 while let Ok(u) = update_rx.recv().await {
                     this.on_update(u);
+                    this.exit_if_settled();
                 }
                 // The worker returns only once the app drops its command sender,
                 // so a closed channel here means the thread died.
                 this.device_stopped();
+                this.exit_if_settled();
             }
         ));
         glib::spawn_future_local(glib::clone!(
@@ -268,10 +277,10 @@ impl App {
                 if a.tray_hides_window() {
                     a.flush_dpi_edit();
                     w.set_visible(false);
-                    glib::Propagation::Stop
                 } else {
-                    glib::Propagation::Proceed
+                    a.exit_once_settled();
                 }
+                glib::Propagation::Stop
             }
         ));
         ui.apply.connect_clicked(weak(self, |a, _| a.apply()));
@@ -1079,7 +1088,8 @@ impl App {
         self.ui.status.set_label(subtitle);
         self.ui.status.set_tooltip_text(Some(subtitle));
 
-        let snap = m.config.app.tray.then(|| tray::Snapshot {
+        let shows_icon = m.config.app.tray && m.exit_timer.is_none();
+        let snap = shows_icon.then(|| tray::Snapshot {
             link: m.link,
             awake: m.awake,
             percent: m.state.battery_percent,
@@ -1094,6 +1104,50 @@ impl App {
                 let _ = self.tray.send(tray::Command::Show(snap));
             }
         }
+    }
+
+    // ------------------------------------------------------------ opening, exiting
+
+    /// Shows the window, calling off an exit that was waiting for the mouse.
+    fn open(&self) {
+        let exit = self.m.borrow_mut().exit_timer.take();
+        if let Some(id) = exit {
+            id.remove();
+            if self.m.borrow().config.app.tray {
+                self.start_tray();
+            }
+        }
+        self.ui.window.present();
+    }
+
+    /// Closes the app. Exiting now would drop a write the mouse has yet to
+    /// answer, so the app first waits for it, out of sight.
+    fn exit_once_settled(self: &Rc<Self>) {
+        self.flush_dpi_edit();
+        if self.settled() {
+            self.app.quit();
+            return;
+        }
+        self.ui.window.set_visible(false);
+        self.stop_tray();
+        let app = self.app.clone();
+        let id = glib::timeout_add_local_once(EXIT_WAIT, move || app.quit());
+        if let Some(old) = self.m.borrow_mut().exit_timer.replace(id) {
+            old.remove();
+        }
+    }
+
+    fn exit_if_settled(&self) {
+        if self.m.borrow().exit_timer.is_some() && self.settled() {
+            self.app.quit();
+        }
+    }
+
+    /// Nothing is left to wait for: the mouse answered every write, or it is
+    /// not connected.
+    fn settled(&self) -> bool {
+        let m = self.m.borrow();
+        m.link.is_none() || !m.state.has_pending()
     }
 
     // ------------------------------------------------------------------- tray
@@ -1123,10 +1177,12 @@ impl App {
         m.config.app.tray && m.tray_visible
     }
 
-    fn on_tray(&self, a: tray::Action) {
+    fn on_tray(self: &Rc<Self>, a: tray::Action) {
         match a {
-            tray::Action::Open => self.ui.window.present(),
-            tray::Action::Quit => self.app.quit(),
+            tray::Action::Open => self.open(),
+            tray::Action::Quit => self.exit_once_settled(),
+            // The icon was taken down on purpose; the window stays hidden.
+            _ if self.m.borrow().exit_timer.is_some() => {}
             tray::Action::Visible(v) => {
                 {
                     let mut m = self.m.borrow_mut();
@@ -1189,7 +1245,7 @@ fn main() -> glib::ExitCode {
     let instance: RefCell<Option<Rc<App>>> = RefCell::default();
     app.connect_activate(move |app| {
         if let Some(a) = instance.borrow().as_ref() {
-            a.ui.window.present();
+            a.open();
             return;
         }
         let a = App::new(app);

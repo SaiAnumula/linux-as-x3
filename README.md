@@ -47,6 +47,8 @@ Run `x3` or open **X3 Mouse** from your launcher. Running `x3` again while it's 
 
 If **Tray icon** is on, closing the window leaves x3 in the tray. Left-click the icon to open the window, or right-click it for the battery level, **Open settings** and **Quit**. The icon turns red when the battery is below the notification threshold.
 
+If you quit x3, or close it with the tray icon off, while a change is still unconfirmed, the window closes and x3 keeps running for up to 15 seconds until the mouse confirms it. Opening x3 again in that time brings the window back. If the mouse doesn't answer, or nothing is plugged in, x3 exits and sends the change the next time it starts.
+
 The systemd user service, `x3.service`, starts `x3 --background` with the graphical session. That works on any desktop that starts `graphical-session.target` (KDE Plasma, GNOME, and Hyprland or Sway under uwsm). Reinstalling restarts it. To turn it off:
 
 ```sh

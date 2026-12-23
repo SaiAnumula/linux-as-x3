@@ -31,6 +31,10 @@ The icon is `x3-mouse`, or the red `x3-mouse-low` when the battery is below the 
 
 Left-clicking the icon opens the window. The right-click menu has a disabled `Battery: …` line, **Open settings** and **Quit**. While the tray is on, closing the window hides it and sends a DPI still being typed.
 
+## Closing and quitting
+
+**Quit** in the tray menu, and × while no tray icon shows, exit at once if every write is confirmed or no mouse is connected. Otherwise the window and icon disappear and the app exits when the mouse has answered, when it is unplugged, or after 15 seconds (`EXIT_WAIT` in `src/main.rs`). Launching x3 again before then calls off the exit and shows the window. A SIGTERM, such as at logout, ends the app without waiting.
+
 ## Files
 
 - Settings live in `~/.config/x3/config.toml`, or under `$XDG_CONFIG_HOME` when it is set to an absolute path. `[polling] hz` is 125, 250, 500 or 1000 (default 1000); any other value falls back to 1000. In `[app]`, `accent` accepts `purple` (default), `cyan`, `coral`, `emerald`, `amber` or `ice`. Older files use purple. `hover_pan` (default `true`) and `stage_colors` (eight `0xRRGGBB` integers) are optional; older files get the defaults, and a leftover `dpi_step` is ignored.
