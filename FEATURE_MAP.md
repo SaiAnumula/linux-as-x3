@@ -29,7 +29,7 @@ A low-battery notification, `Mouse battery low` / `Your X3 is at 10%.`, fires on
 
 The icon is `x3-mouse`, or the red `x3-mouse-low` when the battery is below the threshold. The tooltip reads `X3 · 70%`, `X3 · asleep`, `X3 · on cable` or `X3 · not connected`.
 
-Left-clicking the icon opens the window. The right-click menu has a disabled `Battery: …` line, **Open settings** and **Quit**. While the tray is on, closing the window hides it.
+Left-clicking the icon opens the window. The right-click menu has a disabled `Battery: …` line, **Open settings** and **Quit**. While the tray is on, closing the window hides it and sends a DPI still being typed.
 
 ## Files
 

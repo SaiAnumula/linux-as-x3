@@ -266,6 +266,7 @@ impl App {
             glib::Propagation::Proceed,
             move |w| {
                 if a.tray_hides_window() {
+                    a.flush_dpi_edit();
                     w.set_visible(false);
                     glib::Propagation::Stop
                 } else {
@@ -731,8 +732,19 @@ impl App {
         newest
     }
 
-    /// A DPI edit still waiting for its send delay goes out now.
-    fn flush_dpi_edit(&self) {
+    /// A typed DPI, or an edit still waiting for its send delay, is saved and queued now.
+    fn flush_dpi_edit(self: &Rc<Self>) {
+        // Closing the window or quitting from the tray ends a typed edit without
+        // the in-window focus move that commits it.
+        let typing = self.ui.stages.iter().position(|s| {
+            s.entry
+                .root()
+                .and_then(|r| r.focus())
+                .is_some_and(|w| w.is_ancestor(&s.entry))
+        });
+        if let Some(i) = typing {
+            self.set_stage(i, &self.ui.stages[i].entry.text());
+        }
         let timer = self.m.borrow_mut().dpi_timer.take();
         if let Some(id) = timer {
             id.remove();
