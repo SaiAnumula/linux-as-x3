@@ -8,7 +8,7 @@ const DRAG_FOLLOW: f32 = 26.;
 const COAST_DAMPING: f32 = 4.2;
 const MAX_SPIN: f32 = 7.;
 /// Angular frequency of the glide between section views.
-const GLIDE: f32 = 7.5;
+const GLIDE: f32 = 4.5;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Focus {
@@ -227,7 +227,7 @@ mod tests {
         camera.pose[0] = goal[0] + 4. * std::f32::consts::TAU + 0.1;
         camera.advance(FRAME);
         assert!((camera.pose[0] - goal[0]).abs() < 0.1);
-        for _ in 0..120 {
+        for _ in 0..180 {
             camera.advance(FRAME);
         }
         for (value, target) in camera.pose.into_iter().zip(goal) {
