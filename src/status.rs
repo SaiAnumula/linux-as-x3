@@ -50,10 +50,12 @@ pub fn summary(link: Option<Link>, awake: bool, percent: Option<u8>) -> String {
 }
 
 /// Status line under the window title. Over the receiver, an unanswered write
-/// asks to move the mouse until every queued write settles or the link changes.
+/// asks for a nudge, which wakes the mouse, and then rest, because its answers
+/// arrive garbled while it moves. This stays until every queued write settles
+/// or the link changes.
 pub fn subtitle(note: Option<&str>, link: Option<Link>, waiting: bool, has_pending: bool) -> &str {
     if waiting && link == Some(Link::Receiver) && has_pending {
-        return "Move the mouse to apply";
+        return "To apply, nudge the mouse, then let go";
     }
     match (note, link) {
         (Some(note), _) => note,
@@ -148,15 +150,15 @@ mod tests {
     }
 
     #[test]
-    fn subtitle_asks_to_move_mouse_only_when_waiting_on_receiver() {
+    fn subtitle_asks_for_a_nudge_only_when_waiting_on_receiver() {
         let wait = "Waiting for the mouse. Changes go out when it wakes.";
         assert_eq!(
             subtitle(Some(wait), Some(Link::Receiver), true, true),
-            "Move the mouse to apply"
+            "To apply, nudge the mouse, then let go"
         );
         assert_eq!(
             subtitle(Some("Sending…"), Some(Link::Receiver), true, true),
-            "Move the mouse to apply"
+            "To apply, nudge the mouse, then let go"
         );
         // Never shown on the cable, when disconnected, when not waiting, or with nothing pending.
         assert_eq!(subtitle(Some(wait), Some(Link::Cable), true, true), wait);
