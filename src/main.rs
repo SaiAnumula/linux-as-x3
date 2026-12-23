@@ -658,7 +658,7 @@ impl App {
         };
         self.save_state();
         if self.commands.send(Write { seq, report }).is_ok() {
-            self.set_note("Sending…");
+            self.show_progress();
         } else {
             self.device_stopped();
         }
@@ -753,6 +753,16 @@ impl App {
         }
     }
 
+    /// Says whether unconfirmed writes are on their way or wait for a link.
+    fn show_progress(&self) {
+        let connected = self.m.borrow().link.is_some();
+        self.set_note(if connected {
+            "Sending…"
+        } else {
+            "Waiting for the mouse. Changes go out when it's connected."
+        });
+    }
+
     fn set_note(&self, note: &str) {
         self.m.borrow_mut().note = Some(note.into());
         self.refresh();
@@ -830,6 +840,7 @@ impl App {
     // --------------------------------------------------------------- device news
 
     fn on_update(&self, u: Update) {
+        let link_changed = matches!(u, Update::Connected(_) | Update::Disconnected);
         match u {
             Update::Connected(link) => {
                 let mut m = self.m.borrow_mut();
@@ -953,6 +964,17 @@ impl App {
                     }
                 }
                 self.sync_alert();
+            }
+        }
+        if link_changed {
+            let in_progress = {
+                let m = self.m.borrow();
+                let alert = m.problems.current().map(|a| a.title());
+                // A refused write's title stays, like its card does.
+                m.state.has_pending() && (alert.is_none() || m.note != alert)
+            };
+            if in_progress {
+                self.show_progress();
             }
         }
         self.refresh();

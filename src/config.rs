@@ -61,6 +61,12 @@ pub struct State {
     pub low_alert_fired: bool,
 }
 
+impl State {
+    pub fn has_pending(&self) -> bool {
+        self.pending_dpi.is_some() || self.pending_power.is_some() || self.pending_polling.is_some()
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Accent {
