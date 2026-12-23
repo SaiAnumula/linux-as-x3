@@ -1141,8 +1141,14 @@ impl App {
         }
         self.ui.window.set_visible(false);
         self.stop_tray();
-        let app = self.app.clone();
-        let id = glib::timeout_add_local_once(EXIT_WAIT, move || app.quit());
+        let w = Rc::downgrade(self);
+        let id = glib::timeout_add_local_once(EXIT_WAIT, move || {
+            if let Some(a) = w.upgrade() {
+                // This timer is gone now, and removing it again would panic.
+                a.m.borrow_mut().exit_timer = None;
+                a.app.quit();
+            }
+        });
         if let Some(old) = self.m.borrow_mut().exit_timer.replace(id) {
             old.remove();
         }
