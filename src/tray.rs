@@ -114,7 +114,8 @@ impl ksni::Tray for MouseTray {
     }
 }
 
-/// Starts the thread that owns the icon. Only the newest pending command counts.
+/// Starts the thread that owns the icon. Of several pending commands, only the
+/// newest icon is shown.
 pub fn start(icon_dir: String, actions: async_channel::Sender<Action>) -> mpsc::Sender<Command> {
     let (tx, rx) = mpsc::channel::<Command>();
     std::thread::Builder::new()
@@ -122,8 +123,15 @@ pub fn start(icon_dir: String, actions: async_channel::Sender<Action>) -> mpsc::
         .spawn(move || {
             let mut handle: Option<ksni::blocking::Handle<MouseTray>> = None;
             while let Ok(mut cmd) = rx.recv() {
+                let mut hide = matches!(cmd, Command::Hide);
                 while let Ok(newer) = rx.try_recv() {
+                    hide |= matches!(newer, Command::Hide);
                     cmd = newer;
+                }
+                // A skipped hide still counts: the new icon then reports whether
+                // a tray host shows it, which an update of the old one doesn't.
+                if hide && let Some(h) = handle.take() {
+                    h.shutdown().wait();
                 }
                 match cmd {
                     Command::Show(snap) => match &handle {
@@ -145,11 +153,7 @@ pub fn start(icon_dir: String, actions: async_channel::Sender<Action>) -> mpsc::
                             }
                         }
                     },
-                    Command::Hide => {
-                        if let Some(h) = handle.take() {
-                            h.shutdown().wait();
-                        }
-                    }
+                    Command::Hide => {}
                 }
             }
         })
