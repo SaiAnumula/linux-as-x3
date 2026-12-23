@@ -85,6 +85,10 @@ struct App {
     m: RefCell<Model>,
     /// Set while widgets are filled in from the model, so their handlers stay quiet.
     loading: Cell<bool>,
+    /// Where a DPI committed by the current focus change moved each stage. A row
+    /// click moves focus before it activates the row, so it needs this to find
+    /// the stage that was under the pointer.
+    moved: Cell<Option<Vec<usize>>>,
     commands: mpsc::Sender<Write>,
     tray: mpsc::Sender<tray::Command>,
 }
@@ -188,6 +192,7 @@ impl App {
                 state_saved_at: Instant::now(),
             }),
             loading: Cell::new(false),
+            moved: Cell::new(None),
             commands,
             tray,
         });
@@ -288,14 +293,14 @@ impl App {
         let w = Rc::downgrade(self);
         ui.stage_list.connect_row_activated(move |_, row| {
             if let Some(a) = w.upgrade().filter(|a| !a.loading.get()) {
-                a.select_stage(row.index() as usize);
+                a.activate_row(row.index() as usize);
             }
         });
         for (i, stage) in ui.stages.iter().enumerate() {
             stage
                 .entry
                 .connect_activate(weak(self, move |a, e: &gtk::Entry| {
-                    a.set_stage(i, &e.text())
+                    a.set_stage(i, &e.text());
                 }));
             let typed = gtk::EventControllerFocus::new();
             typed.connect_leave(weak(self, move |a, f: &gtk::EventControllerFocus| {
@@ -309,7 +314,13 @@ impl App {
                     .and_then(|r| r.focus())
                     .is_some_and(|w| w.is_ancestor(&e));
                 if !still_focused {
-                    a.set_stage(i, &e.text());
+                    a.moved.set(a.set_stage(i, &e.text()));
+                    // Later clicks see the new order, so they must not be translated.
+                    glib::idle_add_local_once(glib::clone!(
+                        #[weak]
+                        a,
+                        move || a.moved.set(None)
+                    ));
                 }
             }));
             stage.entry.add_controller(typed);
@@ -482,31 +493,47 @@ impl App {
         }
     }
 
-    fn select_stage(self: &Rc<Self>, i: usize) {
-        let mut m = self.m.borrow_mut();
-        let dpi = &mut m.config.dpi;
-        if i < dpi.stages.len() && dpi.active != i {
-            dpi.active = i;
-            drop(m);
+    fn activate_row(self: &Rc<Self>, row: usize) {
+        let i = self
+            .moved
+            .take()
+            .and_then(|moved| moved.get(row).copied())
+            .unwrap_or(row);
+        let typed = self.typed_dpi();
+        let changed = self.m.borrow_mut().config.dpi.select(i, typed);
+        if changed {
             self.schedule_dpi();
         }
     }
 
+    /// The stage whose DPI is being edited and the value typed so far, if readable.
+    fn typed_dpi(&self) -> Option<(usize, u16)> {
+        self.ui.stages.iter().enumerate().find_map(|(i, s)| {
+            let focused = s
+                .entry
+                .state_flags()
+                .contains(gtk::StateFlags::FOCUS_WITHIN);
+            focused.then(|| ui::parse_dpi(&s.entry.text()).map(|v| (i, v)))?
+        })
+    }
+
     /// Commits typed DPI for stage `i` and moves it into order; anything unreadable
-    /// restores the stored value.
-    fn set_stage(self: &Rc<Self>, i: usize, text: &str) {
+    /// restores the stored value. Returns where the stages went, if they moved.
+    fn set_stage(self: &Rc<Self>, i: usize, text: &str) -> Option<Vec<usize>> {
         let mut m = self.m.borrow_mut();
         let dpi = &mut m.config.dpi;
         match (ui::parse_dpi(text), dpi.stages.get_mut(i)) {
             (Some(value), Some(stage)) if *stage != value => {
                 *stage = value;
-                dpi.sort();
+                let moved = dpi.sort();
                 drop(m);
                 self.schedule_dpi();
+                moved
             }
             _ => {
                 drop(m);
                 self.rebuild_dpi();
+                None
             }
         }
     }
@@ -548,29 +575,9 @@ impl App {
     fn remove_stage(self: &Rc<Self>, i: usize) {
         // The × leaves focus where it was, so a DPI still being typed in another
         // row has not been committed yet; keep it before the rebuild resets the text.
-        let typed = self.ui.stages.iter().enumerate().find_map(|(j, s)| {
-            let focused = s
-                .entry
-                .state_flags()
-                .contains(gtk::StateFlags::FOCUS_WITHIN);
-            focused.then(|| ui::parse_dpi(&s.entry.text()).map(|v| (j, v)))?
-        });
-        {
-            let c = &mut self.m.borrow_mut().config;
-            let dpi = &mut c.dpi;
-            if dpi.stages.len() <= 1 || i >= dpi.stages.len() {
-                return;
-            }
-            if let Some((j, value)) = typed.filter(|&(j, _)| j != i) {
-                dpi.stages[j] = value;
-            }
-            dpi.stages.remove(i);
-            // The color goes with its stage; the freed one waits at the end for the next add.
-            c.app.stage_colors[i..].rotate_left(1);
-            if dpi.active > i || dpi.active >= dpi.stages.len() {
-                dpi.active = dpi.active.saturating_sub(1);
-            }
-            dpi.sort();
+        let typed = self.typed_dpi().filter(|&(j, _)| j != i);
+        if !self.m.borrow_mut().config.remove_stage(i, typed) {
+            return;
         }
         self.repaint();
         self.schedule_dpi();

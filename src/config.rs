@@ -114,7 +114,7 @@ impl Config {
             *d = (clamped + DPI_STEP / 2) / DPI_STEP * DPI_STEP;
         }
         self.dpi.active = self.dpi.active.min(self.dpi.stages.len() - 1);
-        let reordered = self.dpi.sort();
+        let reordered = self.dpi.sort().is_some();
 
         let p = &mut self.power;
         // The mouse stores debounce in 2 ms units; round down like the UI does.
@@ -136,20 +136,63 @@ impl Config {
         }
         reordered
     }
+
+    /// Removes stage `i` along with its color, first storing a DPI still being
+    /// typed in another stage. Returns whether the stage could be removed.
+    pub fn remove_stage(&mut self, i: usize, typed: Option<(usize, u16)>) -> bool {
+        let dpi = &mut self.dpi;
+        let count = dpi.stages.len();
+        if count <= 1 || i >= count {
+            return false;
+        }
+        if let Some((j, value)) = typed {
+            dpi.stages[j] = value;
+        }
+        dpi.stages.remove(i);
+        // The freed color lands where the next added stage goes.
+        self.app.stage_colors[i..count].rotate_left(1);
+        if dpi.active > i || dpi.active >= dpi.stages.len() {
+            dpi.active = dpi.active.saturating_sub(1);
+        }
+        dpi.sort();
+        true
+    }
 }
 
 impl Dpi {
     /// Orders the stages from lowest to highest, keeping `active` on the same
-    /// stage. Returns whether anything moved.
-    pub fn sort(&mut self) -> bool {
+    /// stage. If anything moved, returns the new position of each old one.
+    pub fn sort(&mut self) -> Option<Vec<usize>> {
         if self.stages.is_sorted() {
-            return false;
+            return None;
         }
         let mut order: Vec<usize> = (0..self.stages.len()).collect();
         order.sort_by_key(|&i| self.stages[i]);
-        self.active = order.iter().position(|&i| i == self.active).unwrap_or(0);
+        let mut moved = vec![0; order.len()];
+        for (new, &old) in order.iter().enumerate() {
+            moved[old] = new;
+        }
+        self.active = moved.get(self.active).copied().unwrap_or(0);
         self.stages = order.iter().map(|&i| self.stages[i]).collect();
-        true
+        Some(moved)
+    }
+
+    /// Makes stage `i` active, first storing a DPI still being typed in any
+    /// stage. Returns whether anything changed.
+    pub fn select(&mut self, i: usize, typed: Option<(usize, u16)>) -> bool {
+        if i >= self.stages.len() {
+            return false;
+        }
+        let mut changed = self.active != i;
+        self.active = i;
+        if let Some((j, value)) = typed
+            && self.stages[j] != value
+        {
+            self.stages[j] = value;
+            self.sort();
+            changed = true;
+        }
+        changed
     }
 }
 
@@ -375,6 +418,80 @@ mod tests {
             crate::protocol::power_report(&c.power).unwrap();
             crate::protocol::polling_report(&c.polling).unwrap();
         }
+    }
+
+    #[test]
+    fn selecting_a_stage_keeps_the_typed_dpi_and_the_clicked_stage() {
+        // (stages, active, clicked, typed) -> (stages, active, changed)
+        type Case = (
+            &'static [u16],
+            usize,
+            usize,
+            Option<(usize, u16)>,
+            (&'static [u16], usize, bool),
+        );
+        let cases: &[Case] = &[
+            (&[400, 800], 0, 1, None, (&[400, 800], 1, true)),
+            (&[400, 800], 1, 1, None, (&[400, 800], 1, false)),
+            (&[400, 800], 0, 2, None, (&[400, 800], 0, false)),
+            (&[400, 800], 1, 1, Some((1, 800)), (&[400, 800], 1, false)),
+            // The clicked stage is the one being edited.
+            (
+                &[400, 800, 1000],
+                1,
+                0,
+                Some((0, 2000)),
+                (&[800, 1000, 2000], 2, true),
+            ),
+            // Another stage is being edited, and the clicked one has a twin.
+            (
+                &[400, 800, 800],
+                0,
+                1,
+                Some((0, 1000)),
+                (&[800, 800, 1000], 0, true),
+            ),
+            (
+                &[400, 800, 800],
+                0,
+                2,
+                Some((0, 1000)),
+                (&[800, 800, 1000], 1, true),
+            ),
+        ];
+        for &(stages, active, clicked, typed, (want, want_active, want_changed)) in cases {
+            let mut dpi = Dpi {
+                stages: stages.to_vec(),
+                active,
+            };
+            let changed = dpi.select(clicked, typed);
+            assert_eq!(
+                (dpi.stages.as_slice(), dpi.active, changed),
+                (want, want_active, want_changed),
+                "click {clicked}, typed {typed:?} in {stages:?}"
+            );
+        }
+        // A click that arrives after the typed DPI was committed follows the same moves.
+        let mut dpi = Dpi {
+            stages: vec![1000, 800, 800],
+            active: 0,
+        };
+        assert_eq!(dpi.sort(), Some(vec![2, 0, 1]));
+        assert_eq!(dpi.sort(), None);
+    }
+
+    #[test]
+    fn the_next_added_stage_gets_the_color_of_the_removed_one() {
+        let mut c = Config::default();
+        let freed = c.app.stage_colors[2];
+        assert!(c.remove_stage(2, Some((0, 2000))));
+        assert_eq!(c.dpi.stages, [800, 1200, 1600, 2000]);
+        assert_eq!(c.dpi.active, 0);
+        assert_eq!(c.app.stage_colors[c.dpi.stages.len()], freed);
+        assert_eq!(c.app.stage_colors[5..], STAGE_COLORS[5..]);
+
+        c.dpi.stages = vec![800];
+        assert!(!c.remove_stage(0, None));
     }
 
     #[test]
