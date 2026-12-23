@@ -27,6 +27,8 @@ const DPI_SEND_DELAY: Duration = Duration::from_millis(350);
 /// How long a closed app stays for the mouse to answer. It covers a few of the
 /// worker's retries; a write still unanswered then goes out on the next start.
 const EXIT_WAIT: Duration = Duration::from_secs(15);
+/// How long a missing tray host may take to return before the window opens.
+const TRAY_HOST_WAIT: Duration = Duration::from_secs(5);
 const STATE_SAVE_INTERVAL: Duration = Duration::from_secs(60);
 
 fn unix_now() -> u64 {
@@ -60,6 +62,8 @@ struct Model {
     /// A tray host is showing the icon, so hiding the window is safe.
     tray_visible: bool,
     tray_snapshot: Option<tray::Snapshot>,
+    /// Set while the app has neither window nor icon and waits for a tray host.
+    tray_timer: Option<glib::SourceId>,
     /// Sequence number of the newest write per report id.
     latest_write: BTreeMap<u8, u64>,
     /// Config as it was when each unsettled write was sent, by report id and seq.
@@ -182,6 +186,7 @@ impl App {
                 note: None,
                 tray_visible: false,
                 tray_snapshot: None,
+                tray_timer: None,
                 latest_write: BTreeMap::new(),
                 sent: BTreeMap::new(),
                 accepted,
@@ -1115,6 +1120,7 @@ impl App {
 
     /// Shows the window, calling off an exit that was waiting for the mouse.
     fn open(&self) {
+        self.stop_waiting_for_tray();
         let exit = self.m.borrow_mut().exit_timer.take();
         if let Some(id) = exit {
             id.remove();
@@ -1169,12 +1175,37 @@ impl App {
     }
 
     fn stop_tray(&self) {
+        self.stop_waiting_for_tray();
         {
             let mut m = self.m.borrow_mut();
             m.tray_visible = false;
             m.tray_snapshot = None;
         }
         let _ = self.tray.send(tray::Command::Hide);
+    }
+
+    /// Opens the window if no tray host shows the icon in time, so the app is
+    /// not left without either. A host that restarts, or starts after the app
+    /// at login, is back sooner than that.
+    fn wait_for_tray(self: &Rc<Self>) {
+        let mut m = self.m.borrow_mut();
+        if m.tray_timer.is_some() {
+            return;
+        }
+        let w = Rc::downgrade(self);
+        m.tray_timer = Some(glib::timeout_add_local_once(TRAY_HOST_WAIT, move || {
+            if let Some(a) = w.upgrade() {
+                a.m.borrow_mut().tray_timer = None;
+                a.ui.window.present();
+            }
+        }));
+    }
+
+    fn stop_waiting_for_tray(&self) {
+        let timer = self.m.borrow_mut().tray_timer.take();
+        if let Some(id) = timer {
+            id.remove();
+        }
     }
 
     fn tray_hides_window(&self) -> bool {
@@ -1193,9 +1224,10 @@ impl App {
                     let mut m = self.m.borrow_mut();
                     m.tray_visible = v && m.config.app.tray;
                 }
-                // Never leave the app running with neither a window nor an icon.
-                if !v && !self.ui.window.is_visible() {
-                    self.ui.window.present();
+                if v {
+                    self.stop_waiting_for_tray();
+                } else if !self.ui.window.is_visible() {
+                    self.wait_for_tray();
                 }
             }
             tray::Action::Failed(e) => {
@@ -1203,6 +1235,7 @@ impl App {
                     let mut m = self.m.borrow_mut();
                     m.tray_visible = false;
                 }
+                self.stop_waiting_for_tray();
                 self.toast(&format!("Tray icon unavailable: {e}"));
                 self.ui.window.present();
             }

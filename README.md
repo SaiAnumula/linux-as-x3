@@ -59,7 +59,7 @@ It stays off when you update with `./install.sh`. To turn it back on, use `enabl
 
 **Quit** in the tray menu stops the service until the next login.
 
-When the tray is off, `--background` opens the window as usual.
+When the tray is off, `--background` opens the window as usual. With the tray on, x3 gives the tray 5 seconds to start, or to come back after a restart, and opens the window if it doesn't.
 
 ## Uninstall
 

@@ -31,6 +31,8 @@ The icon is `x3-mouse`, or the red `x3-mouse-low` when the battery is below the 
 
 Left-clicking the icon opens the window. The right-click menu has a disabled `Battery: …` line, **Open settings** and **Quit**. While the tray is on, closing the window hides it and sends a DPI still being typed.
 
+If the tray host (Waybar, for example) stops, or starts after x3, a hidden window stays hidden for 5 seconds (`TRAY_HOST_WAIT` in `src/main.rs`). If the icon still can't show by then, the window opens.
+
 ## Closing and quitting
 
 **Quit** in the tray menu, and × while no tray icon shows, exit at once if every write is confirmed or no mouse is connected. Otherwise the window and icon disappear and the app exits when the mouse has answered, when it is unplugged, or after 15 seconds (`EXIT_WAIT` in `src/main.rs`). If the mouse refuses the change, the window returns with the alert. Launching x3 again before then calls off the exit and shows the window. A SIGTERM, such as at logout, ends the app without waiting.
