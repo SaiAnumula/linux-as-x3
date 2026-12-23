@@ -33,7 +33,7 @@ Left-clicking the icon opens the window. The right-click menu has a disabled `Ba
 
 ## Closing and quitting
 
-**Quit** in the tray menu, and × while no tray icon shows, exit at once if every write is confirmed or no mouse is connected. Otherwise the window and icon disappear and the app exits when the mouse has answered, when it is unplugged, or after 15 seconds (`EXIT_WAIT` in `src/main.rs`). Launching x3 again before then calls off the exit and shows the window. A SIGTERM, such as at logout, ends the app without waiting.
+**Quit** in the tray menu, and × while no tray icon shows, exit at once if every write is confirmed or no mouse is connected. Otherwise the window and icon disappear and the app exits when the mouse has answered, when it is unplugged, or after 15 seconds (`EXIT_WAIT` in `src/main.rs`). If the mouse refuses the change, the window returns with the alert. Launching x3 again before then calls off the exit and shows the window. A SIGTERM, such as at logout, ends the app without waiting.
 
 ## Files
 

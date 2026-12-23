@@ -973,6 +973,11 @@ impl App {
                     }
                 }
                 self.sync_alert();
+                // The change won't reach the mouse, so a window hidden to wait
+                // for it comes back to say so.
+                if self.m.borrow().exit_timer.is_some() {
+                    self.open();
+                }
             }
         }
         if link_changed {
