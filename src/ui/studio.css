@@ -27,7 +27,7 @@ window.studio {
 .column {background: rgba(9,9,12,.88); border-left: 1px solid rgba(255,255,255,.07);}
 .column-title {font-size: 13px; font-weight: 600; color: #c8c8d2;}
 .eyebrow {font-size: 10px; font-weight: 600; letter-spacing: 1.2px; color: #767682;}
-.note {font-size: 11px; color: #767682;}
+.note {font-size: 11px; color: #8e8e9a;}
 
 .column list.boxed-list, .stages {background: rgba(255,255,255,.025); border-radius: 6px; box-shadow: 0 0 0 1px rgba(255,255,255,.07);}
 .column list.boxed-list > row {border-radius: 0; min-height: 40px;}
@@ -40,10 +40,16 @@ window.studio {
 .stages > row:first-child {border-top: none;}
 .stages > row:hover {background: rgba(255,255,255,.03);}
 .stage .index {font-size: 11px; font-weight: 600; color: #6c6c78; min-width: 12px; font-feature-settings: "tnum";}
-.stage .unit {font-size: 11px; color: #6c6c78;}
-.stage entry {min-height: 26px; padding: 0 8px; border-radius: 4px; background: rgba(255,255,255,.04); font-size: 14px; font-weight: 600; font-feature-settings: "tnum";}
-.stage button.flat {min-width: 24px; min-height: 24px; padding: 0; border-radius: 4px; color: #767682;}
+/* The number reads as text until hovered or focused; focus keeps the accent ring. */
+.stage entry {min-height: 26px; padding: 0 8px; border-radius: 4px; background: transparent; box-shadow: none; font-size: 14px; font-weight: 600; font-feature-settings: "tnum";}
+.stages > row:hover entry {background: rgba(255,255,255,.04);}
+.stage entry:focus-within {background: rgba(255,255,255,.06);}
+.stage .tag {font-size: 11px; color: #8e8e9a;}
+.stage .tag.live {font-weight: 600; color: #c8c8d2;}
+.stage button.flat {min-width: 24px; min-height: 24px; padding: 0; border-radius: 4px; color: #8e8e9a;}
 .stage button.flat:hover {color: #ececf2;}
+.stage button.remove {opacity: .72; transition: opacity 120ms ease-out;}
+.stages > row:hover button.remove, .stages > row:focus-within button.remove {opacity: 1;}
 .dot {min-width: 12px; min-height: 12px; border-radius: 3px; box-shadow: inset 0 0 0 1px rgba(0,0,0,.25);}
 .add {padding: 4px 8px; border-radius: 5px; font-size: 12px; color: #a4a4b0;}
 
@@ -53,6 +59,16 @@ window.studio {
 
 .swatch {min-width: 24px; min-height: 24px; padding: 0; border-radius: 5px;}
 .swatch:checked {box-shadow: 0 0 0 2px #050507, 0 0 0 3px ACCENT;}
+
+/* Persistent device problems, above the column's pages. */
+.alert {padding: 8px 6px 10px 12px; border-radius: 6px; background: rgba(255,255,255,.03);}
+.alert.warning {box-shadow: inset 2px 0 #f2c14e;}
+.alert.error {box-shadow: inset 2px 0 #ff5a5f;}
+.alert-title {font-size: 12px; font-weight: 600; color: #ececf2; margin-top: 4px;}
+.alert-body {font-size: 12px; color: #a4a4b0;}
+.alert-detail {font-size: 11px; color: #8e8e9a; font-family: monospace;}
+.alert button.flat {min-width: 24px; min-height: 24px; padding: 0; border-radius: 4px; color: #767682;}
+.alert button.flat:hover {color: #ececf2;}
 
 .bar {padding: 10px 16px 14px; border-top: 1px solid rgba(255,255,255,.07);}
 .bar button {border-radius: 5px; min-height: 30px;}

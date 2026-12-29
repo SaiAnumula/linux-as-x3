@@ -29,7 +29,21 @@ const PANEL: i32 = 354;
 pub struct Stage {
     pub row: gtk::ListBoxRow,
     pub entry: gtk::Entry,
+    /// Marks the saved starting stage.
+    pub start: gtk::Label,
+    /// Marks the stage the mouse reported last.
+    pub live: gtk::Label,
     pub remove: gtk::Button,
+}
+
+/// A persistent problem shown above the column's pages.
+pub struct AlertView {
+    pub revealer: gtk::Revealer,
+    pub frame: gtk::Box,
+    pub title: gtk::Label,
+    pub body: gtk::Label,
+    pub detail: gtk::Label,
+    pub dismiss: gtk::Button,
 }
 
 pub struct Ui {
@@ -43,7 +57,7 @@ pub struct Ui {
     pub stage_list: gtk::ListBox,
     pub stages: Vec<Stage>,
     pub add: gtk::Button,
-    pub stage_note: gtk::Label,
+    pub alert: AlertView,
     /// Stage whose color the picker edits.
     pub picking: Rc<Cell<usize>>,
     pub picker: gtk::Popover,
@@ -151,9 +165,19 @@ fn group(rows: &[&gtk::Widget]) -> adw::PreferencesGroup {
     }
     g
 }
-fn section(page: &gtk::Box, title: &str, content: &impl IsA<gtk::Widget>) {
+fn section(page: &gtk::Box, title: &str, note: Option<&str>, content: &impl IsA<gtk::Widget>) {
     let b = gtk::Box::new(Vertical, 8);
-    b.append(&label(title, "eyebrow"));
+    let header = gtk::Box::new(Horizontal, 8);
+    let eyebrow = label(title, "eyebrow");
+    eyebrow.set_hexpand(true);
+    eyebrow.set_valign(Align::Baseline);
+    header.append(&eyebrow);
+    if let Some(note) = note {
+        let note = label(note, "note");
+        note.set_valign(Align::Baseline);
+        header.append(&note);
+    }
+    b.append(&header);
     b.append(content);
     page.append(&b);
 }
@@ -213,17 +237,25 @@ fn stage_row(
         .max_width_chars(6)
         .max_length(6)
         .xalign(1.)
-        .hexpand(true)
         .valign(Align::Center)
         .tooltip_text(format!("{DPI_MIN}–{DPI_MAX} DPI in steps of {DPI_STEP}"))
         .build();
     line.append(&entry);
-    let unit = label("DPI", "unit");
-    unit.set_valign(Align::Center);
-    line.append(&unit);
+    // Keeps × at the row's end whichever tags show.
+    line.append(&gtk::Box::builder().hexpand(true).build());
+    let start = label("Start", "tag");
+    start.add_css_class("start");
+    start.set_valign(Align::Center);
+    start.set_tooltip_text(Some("Starting stage. Click another row to change it."));
+    line.append(&start);
+    let live = label("On mouse", "tag");
+    live.add_css_class("live");
+    live.set_valign(Align::Center);
+    live.set_tooltip_text(Some("The stage the mouse switched to"));
+    line.append(&live);
     let remove = gtk::Button::builder()
         .icon_name("window-close-symbolic")
-        .css_classes(["flat"])
+        .css_classes(["flat", "remove"])
         .tooltip_text(format!("Remove stage {}", i + 1))
         .valign(Align::Center)
         // Taking focus would commit a typed DPI, and the re-sort that follows
@@ -235,7 +267,65 @@ fn stage_row(
         .child(&line)
         .css_classes(["stage", &format!("s{i}")])
         .build();
-    Stage { row, entry, remove }
+    Stage {
+        row,
+        entry,
+        start,
+        live,
+        remove,
+    }
+}
+
+fn alert_view() -> AlertView {
+    let wrapped = |class: &str| {
+        let l = label("", class);
+        l.set_wrap(true);
+        l.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        // A wrapped label otherwise asks for its whole text on one line,
+        // which would widen the fixed column.
+        l.set_max_width_chars(1);
+        l.set_hexpand(true);
+        l
+    };
+    let title = wrapped("alert-title");
+    let body = wrapped("alert-body");
+    let detail = wrapped("alert-detail");
+    // Lets the codes be copied into a bug report.
+    detail.set_selectable(true);
+    let dismiss = gtk::Button::builder()
+        .icon_name("window-close-symbolic")
+        .css_classes(["flat"])
+        .tooltip_text("Dismiss")
+        .valign(Align::Start)
+        .build();
+    let heading = gtk::Box::new(Horizontal, 8);
+    heading.append(&title);
+    heading.append(&dismiss);
+    let frame = gtk::Box::builder()
+        .orientation(Vertical)
+        .spacing(2)
+        .css_classes(["alert"])
+        .accessible_role(gtk::AccessibleRole::Alert)
+        .margin_start(16)
+        .margin_end(16)
+        .margin_bottom(12)
+        .build();
+    frame.append(&heading);
+    frame.append(&body);
+    frame.append(&detail);
+    let revealer = gtk::Revealer::builder()
+        .transition_type(gtk::RevealerTransitionType::SlideDown)
+        .transition_duration(180)
+        .child(&frame)
+        .build();
+    AlertView {
+        revealer,
+        frame,
+        title,
+        body,
+        detail,
+        dismiss,
+    }
 }
 
 fn color_picker() -> (gtk::Popover, Vec<(u32, gtk::Button)>, gtk::Entry) {
@@ -359,6 +449,8 @@ pub fn build(app: &adw::Application) -> Ui {
     header.append(&gear);
     header.append(&gtk::WindowControls::new(gtk::PackType::End));
     column.append(&gtk::WindowHandle::builder().child(&header).build());
+    let alert = alert_view();
+    column.append(&alert.revealer);
     let pages = gtk::Stack::builder()
         .transition_type(gtk::StackTransitionType::Crossfade)
         .transition_duration(150)
@@ -385,17 +477,11 @@ pub fn build(app: &adw::Application) -> Ui {
         .css_classes(["flat", "add"])
         .halign(Align::Start)
         .build();
-    let stage_note = label("Changes save automatically.", "note");
-    stage_note.set_hexpand(true);
-    stage_note.set_xalign(1.);
-    let footer = gtk::Box::new(Horizontal, 8);
-    footer.append(&add);
-    footer.append(&stage_note);
     let dpi = gtk::Box::new(Vertical, 6);
     dpi.append(&stage_list);
-    dpi.append(&footer);
+    dpi.append(&add);
     scene.watch(&dpi, Focus::Dpi);
-    section(&device, "DPI STAGES", &dpi);
+    section(&device, "DPI STAGES", Some("Saves automatically"), &dpi);
 
     let lift_off = adw::ComboRow::builder()
         .title("Lift-off distance")
@@ -429,12 +515,12 @@ pub fn build(app: &adw::Application) -> Ui {
         ripple.upcast_ref(),
         motion_sync.upcast_ref(),
     ]);
-    section(&device, "SENSOR", &sensor);
+    section(&device, "SENSOR", None, &sensor);
     let sleep = spin("Sleep (min)", SLEEP_MIN_MINUTES, SLEEP_MAX_MINUTES, 1);
     let deep_sleep = spin("Deep sleep (min)", SLEEP_MIN_MINUTES, SLEEP_MAX_MINUTES, 1);
     let timers = group(&[sleep.upcast_ref(), deep_sleep.upcast_ref()]);
     scene.watch(&timers, Focus::Power);
-    section(&device, "POWER", &timers);
+    section(&device, "POWER", None, &timers);
 
     let apply = gtk::Button::with_label("Apply");
     apply.add_css_class("suggested-action");
@@ -470,12 +556,17 @@ pub fn build(app: &adw::Application) -> Ui {
         first.get_or_insert(b.clone());
         swatches.push((*accent, b));
     }
-    section(&settings, "ACCENT", &swatch_row);
+    section(&settings, "ACCENT", None, &swatch_row);
     let hover_pan = switch(
         "Move model on hover",
         "Turn toward the section under the pointer",
     );
-    section(&settings, "PREVIEW", &group(&[hover_pan.upcast_ref()]));
+    section(
+        &settings,
+        "PREVIEW",
+        None,
+        &group(&[hover_pan.upcast_ref()]),
+    );
     let tray = switch("Tray icon", "Keep running when the window closes");
     let notify = switch("Low battery notification", "");
     let threshold = spin(
@@ -487,6 +578,7 @@ pub fn build(app: &adw::Application) -> Ui {
     section(
         &settings,
         "BACKGROUND",
+        None,
         &group(&[
             tray.upcast_ref(),
             notify.upcast_ref(),
@@ -504,7 +596,7 @@ pub fn build(app: &adw::Application) -> Ui {
     let mouse = gtk::Box::new(Vertical, 6);
     mouse.append(&group(&[resend.upcast_ref()]));
     mouse.append(&resend_note);
-    section(&settings, "MOUSE", &mouse);
+    section(&settings, "MOUSE", None, &mouse);
     pages.add_named(&scrolled(&settings), Some("app"));
 
     let s = scene.clone();
@@ -538,7 +630,7 @@ pub fn build(app: &adw::Application) -> Ui {
         stage_list,
         stages,
         add,
-        stage_note,
+        alert,
         picking,
         picker,
         palette,
