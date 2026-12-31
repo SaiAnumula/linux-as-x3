@@ -18,7 +18,9 @@ pub const STAGE_COLORS: [u32; DPI_SLOTS] = [
     0x5385ff, 0x30e5ff, 0x53ea82, 0xffe95a, 0xff515e, 0xc666ff, 0xffa538, 0xffffff,
 ];
 
-pub const LOW_BATTERY_PERCENT_MIN: u8 = 5;
+/// The mouse reports battery in steps of 10% down to 10%, and the alert fires
+/// below the threshold, so a threshold of 10% or less would stay silent.
+pub const LOW_BATTERY_PERCENT_MIN: u8 = 15;
 pub const LOW_BATTERY_PERCENT_MAX: u8 = 95;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,6 +59,12 @@ pub struct State {
     pub pending_polling: Option<Vec<u8>>,
     /// The low-battery notification already fired for the current drop.
     pub low_alert_fired: bool,
+}
+
+impl State {
+    pub fn has_pending(&self) -> bool {
+        self.pending_dpi.is_some() || self.pending_power.is_some() || self.pending_polling.is_some()
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -304,7 +312,7 @@ mod tests {
         let cases: &[(&str, Option<&str>)] = &[
             ("", None),
             (
-                "[app]\nlow_battery_percent = 5\nstage_colors = [0, 1, 2, 3, 4, 5, 6, 0xffffff]",
+                "[app]\nlow_battery_percent = 15\nstage_colors = [0, 1, 2, 3, 4, 5, 6, 0xffffff]",
                 None,
             ),
             (
@@ -347,8 +355,8 @@ mod tests {
                 Some("[app]\nlow_battery_percent = 95"),
             ),
             (
-                "[app]\nlow_battery_percent = 0",
-                Some("[app]\nlow_battery_percent = 5"),
+                "[app]\nlow_battery_percent = 10",
+                Some("[app]\nlow_battery_percent = 15"),
             ),
             (
                 "[app]\nstage_colors = [0xff123456, 0, 0, 0, 0, 0, 0, 0]",
