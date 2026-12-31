@@ -8,7 +8,7 @@ The 960×680 window shrinks to 720×560. The 3D preview fills the window; the mo
 
 | View | Control or selector | Behaviour |
 |---|---|---|
-| Top left | `.brand`, `.status` | `Attack Shark X3` followed by the latest write result or the connection state: `Sending…`, `Saved to mouse`, `Waiting for the mouse. Changes go out when it wakes.`, the title of the current `.alert` (`Power settings rejected`, `Device connection stopped`), `Connected` or `Not connected`. |
+| Top left | `.brand`, `.status` | `Attack Shark X3` followed by the latest write result or the connection state: `Sending…`, `Saved to mouse`, `Waiting for the mouse. Changes go out when it wakes.`, `Waiting for the mouse. Changes go out when it's connected.` (no receiver or cable), the title of the current `.alert` (`Power settings rejected`, `Device connection stopped`), `Connected` or `Not connected`. |
 | Top left | `.battery`, `.meta` | Battery gauge and percentage (`Battery unknown` until a reading arrives), then the link (`2.4 GHz`, `USB`, `Asleep`, `Offline`, `Unavailable`). `Unavailable` means the mouse could not be opened, for example without the udev rule; hover the link for the reason. The gauge is green above 50%, amber from 21% to 50%, and red at 20% or below the notification threshold. Hover for the age of the reading. The cable supplies no battery readings. |
 | Column header | Gear button (`emblem-system-symbolic`) | Switches the column between the mouse controls and App settings. |
 | Under the column header | `.alert.warning`, `.alert.error` | Stays on both pages. A rejected write (`DPI and sensor settings rejected`, `Power settings rejected`, `Polling rate rejected`) says whether that section went back to the last values the mouse accepted or, when those are unknown (a write replayed from an earlier run was refused), kept the refused values, and shows `Report 0x05 · status 2` as selectable text. × dismisses it; the next accepted write of that section also clears it. A stopped device thread shows `Device connection stopped` in red, with no ×. |
@@ -23,13 +23,17 @@ The 960×680 window shrinks to 720×560. The 3D preview fills the window; the mo
 
 Other problems show as toasts: `Not sent: …`, `Could not save settings: …`, `Could not save state: …`, `Tray icon unavailable: …`, and the unreadable-config messages under Files.
 
-A low-battery notification, `Mouse battery low` / `Your X3 is at 10%.`, fires once each time the battery drops below the threshold. It comes from the app (`src/main.rs`), so it works with the tray icon off.
+A low-battery notification, `Mouse battery low` / `Your X3 is at 10%.`, fires once each time the battery drops below the threshold. It comes from the app (`src/main.rs`), so it works with the tray icon off. **Notify below** goes from 15% to 95%, because the lowest level the mouse reports is 10%. A lower value in an older config file is raised to 15%.
 
 ## Tray (`src/tray.rs`)
 
 The icon is `x3-mouse`, or the red `x3-mouse-low` when the battery is below the threshold. The tooltip reads `X3 · 70%`, `X3 · asleep`, `X3 · on cable` or `X3 · not connected`.
 
-Left-clicking the icon opens the window. The right-click menu has a disabled `Battery: …` line, **Open settings** and **Quit**. While the tray is on, closing the window hides it.
+Left-clicking the icon opens the window. The right-click menu has a disabled `Battery: …` line, **Open settings** and **Quit**. While the tray is on, closing the window hides it and sends a DPI still being typed.
+
+## Closing and quitting
+
+**Quit** in the tray menu, and × while no tray icon shows, exit at once if every write is confirmed or no mouse is connected. Otherwise the window and icon disappear and the app exits when the mouse has answered, when it is unplugged, or after 15 seconds (`EXIT_WAIT` in `src/main.rs`). If the mouse refuses the change, the window returns with the alert. Launching x3 again before then calls off the exit and shows the window. A SIGTERM, such as at logout, ends the app without waiting.
 
 ## Files
 
